@@ -131,7 +131,8 @@ def _sem_aspas_duplas(valor: object) -> object:
     return valor
 
 
-_CAMPOS_CREDENCIAL = ("login", "senha")
+# `password`: `cancelaCarga`/`atualizaCarga` usam esse nome em vez de `senha`.
+_CAMPOS_CREDENCIAL = ("login", "senha", "password")
 
 
 def _partes_sem_credenciais(partes: dict[str, str]) -> dict[str, str]:
@@ -390,6 +391,31 @@ class FusionClient:
         if isinstance(resultado, list) and len(resultado) == 1:
             resultado = resultado[0]
         return resultado if isinstance(resultado, dict) else None
+
+    def cancela_carga(self, codigo_erp: str, dt_cancel: str) -> object:
+        """Cancela no Fusion uma carga enviada por `saveCarga` (o romaneio
+        fica `Cancelado`, não some). Doc: KB nstech artigo 565371.
+
+        Fora do padrão `login`/`senha`/`array_dados`: `password` e
+        `jsonData` (array mesmo com um elemento). `dt_cancel` em
+        `AAAA-MM-DD HH:MM:SS`, obrigatório.
+
+        `LimpaCargaDaEntrega="S"` tira as entregas do romaneio cancelado
+        (voltam soltas, prontas pra outra carga). **Nunca** mandamos
+        `cancelar_pedidos="S"`: cancela os pedidos em si, inclusive os que
+        já existiam antes como pré-carga solta. Sucesso é
+        `{"success": true, "errors": []}`. Confirmado em produção
+        (2026-12-02, 141 cargas)."""
+        return _chamar(
+            self._config.api_url,
+            "cancelaCarga",
+            {
+                "login": self._config.login,
+                "password": self._config.senha,
+                "jsonData": json.dumps([{"codigo_erp": codigo_erp, "dt_cancel": dt_cancel}], ensure_ascii=False),
+                "LimpaCargaDaEntrega": "S",
+            },
+        )
 
     def set_int_erp(self, int_id: str, retorno_carga: str, carga: str | None = None) -> object:
         """Confirma ao Fusion que a pendência `int_id` (`CODIGO_INT` do

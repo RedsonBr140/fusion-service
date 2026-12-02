@@ -261,6 +261,7 @@ GET    /api/empresas                                                 (legado)
 GET    /api/cargas/<id_empresa>/<id_planilha>                        (legado)
 POST   /api/cargas/<id_empresa>/<id_planilha>/enviar                 (legado, saveCarga empacotado)
 POST   /api/cargas/<id_empresa>/<id_planilha>/marcar-integrada       (legado)
+POST   /api/cargas/<id_empresa>/<id_planilha>/cancelar               (legado) cancelaCarga de carga ENVIADA
 
 GET    /api/pre-cargas
 GET    /api/pre-cargas/<id_empresa>/<id_precarga>

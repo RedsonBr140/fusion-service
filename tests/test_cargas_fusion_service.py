@@ -1458,3 +1458,72 @@ def test_processar_envio_pre_carga_sincroniza_cliente(conn):
 
     assert fusion.enviado_clientes[0]["codigo_cliente"] == "26623"
     assert service.clientes_ja_sincronizados(conn, [26623]) == {26623}
+
+
+class _FusionCancelaFalso:
+    def __init__(self, resultado=None, erro=None):
+        self._resultado = resultado if resultado is not None else {"success": True, "errors": []}
+        self._erro = erro
+        self.chamadas = []
+
+    def cancela_carga(self, codigo_erp, dt_cancel):
+        self.chamadas.append((codigo_erp, dt_cancel))
+        if self._erro is not None:
+            raise self._erro
+        return self._resultado
+
+
+def _enviada(conn, id_empresa=1, id_planilha=22281084):
+    service._marcar_enviada_na_fila(conn, id_empresa, id_planilha)
+
+
+def test_cancelar_carga_enviada_chama_cancela_carga_e_marca_cancelada(conn):
+    _enviada(conn)
+    fusion = _FusionCancelaFalso()
+
+    saida = service.cancelar_carga_enviada(conn, fusion, 1, 22281084)
+
+    assert saida["status"] == "cancelada"
+    (codigo, dt_cancel), = fusion.chamadas
+    assert codigo == "1_22281084"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", dt_cancel)
+    assert saida["fila"]["status"] == "CANCELADA"
+    assert saida["fila"]["cancelada_em"].endswith("Z")
+    assert (1, 22281084) not in service.cargas_ja_enviadas(conn)
+
+
+def test_cancelar_carga_nao_enviada_nao_chama_o_fusion(conn):
+    fusion = _FusionCancelaFalso()
+    assert service.cancelar_carga_enviada(conn, fusion, 1, 22281084)["status"] == "nao_enviada"
+    service._registrar_falha_na_fila(conn, 1, 22281084, "erro", ())
+    assert service.cancelar_carga_enviada(conn, fusion, 1, 22281084)["status"] == "nao_enviada"
+    assert fusion.chamadas == []
+
+
+def test_cancelar_carga_integrada_manualmente_nao_chama_o_fusion(conn):
+    service.marcar_integrada_manualmente(conn, 1, 22281084)
+    fusion = _FusionCancelaFalso()
+    assert service.cancelar_carga_enviada(conn, fusion, 1, 22281084)["status"] == "integrada_manualmente"
+    assert fusion.chamadas == []
+
+
+@pytest.mark.parametrize(
+    "resultado, erro",
+    [
+        ({"success": False, "errors": ["Romaneio nao econtrado"]}, None),
+        (None, FusionUnavailable()),
+    ],
+)
+def test_cancelar_carga_falha_mantem_enviada(conn, resultado, erro):
+    _enviada(conn)
+    saida = service.cancelar_carga_enviada(conn, _FusionCancelaFalso(resultado=resultado, erro=erro), 1, 22281084)
+    assert saida["status"] == "erro"
+    assert service.buscar_item_fila(conn, 1, 22281084)["status"] == "ENVIADA"
+
+
+def test_reenviar_carga_cancelada_zera_cancelada_em(conn):
+    _enviada(conn)
+    service.cancelar_carga_enviada(conn, _FusionCancelaFalso(), 1, 22281084)
+    item = service._marcar_enviada_na_fila(conn, 1, 22281084)
+    assert item["status"] == "ENVIADA"
+    assert item["cancelada_em"] is None

@@ -303,3 +303,25 @@ def test_obtem_itens_devolvidos_devolve_so_os_itens():
 
     assert _client().obtem_itens_devolvidos("53294700") == dado[0]["ITENS_DEVOLVIDOS"]
     assert ">53294700</idEvento>" in responses.calls[0].request.body.decode("utf-8")
+
+
+@responses.activate
+def test_cancela_carga_manda_password_jsondata_e_limpa_entregas_sem_logar_senha(caplog):
+    """Formato confirmado em produção (2026-12-02): `password`/`jsonData`,
+    não `senha`/`array_dados`; `dt_cancel` obrigatório."""
+    responses.add(
+        responses.POST, API_URL, body=_resposta_resparam(escape('{"success": true, "errors": []}')), status=200
+    )
+
+    with caplog.at_level("INFO"):
+        resultado = _client().cancela_carga("1_22281084", "2026-12-02 13:30:00")
+
+    assert resultado == {"success": True, "errors": []}
+    corpo = responses.calls[0].request.body.decode("utf-8")
+    assert "urn:cancelaCarga" in responses.calls[0].request.headers["SOAPAction"]
+    assert ">senha-fusion</password>" in corpo
+    assert ">S</LimpaCargaDaEntrega>" in corpo
+    json_data = ElementTree.fromstring(corpo).find(".//jsonData").text
+    assert json.loads(json_data) == [{"codigo_erp": "1_22281084", "dt_cancel": "2026-12-02 13:30:00"}]
+    assert "cancelar_pedidos" not in corpo
+    assert "senha-fusion" not in caplog.text

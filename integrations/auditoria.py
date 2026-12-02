@@ -92,6 +92,15 @@ def _save_entrega_servico(args, kwargs, resultado) -> tuple[str, Campos]:
     ]
 
 
+def _cancela_carga(args, kwargs, resultado) -> tuple[str, Campos]:
+    codigo = args[0] if args else kwargs.get("codigo_erp")
+    dt_cancel = args[1] if len(args) > 1 else kwargs.get("dt_cancel")
+    return "🛑 Fusion · cancelaCarga", [
+        ("Carga", _lista([codigo]), True),
+        ("Cancelada em", dt_cancel or "—", True),
+    ]
+
+
 def _send_clientes(args, kwargs, resultado) -> tuple[str, Campos]:
     clientes = args[0] if args else kwargs.get("clientes") or []
     return "👤 Fusion · sendClientes", [
@@ -210,6 +219,7 @@ def _sincronizar_cargas_ciss(args, kwargs, resultado) -> tuple[str, Campos]:
 FORMATADORES: dict[str, Callable] = {
     "save_carga": _save_carga,
     "save_entrega_servico": _save_entrega_servico,
+    "cancela_carga": _cancela_carga,
     "send_clientes": _send_clientes,
     "send_motoristas": _send_motoristas,
     "send_veiculos": _send_veiculos,

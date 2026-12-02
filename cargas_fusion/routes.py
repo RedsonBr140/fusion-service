@@ -477,6 +477,20 @@ def marcar_carga_integrada(id_empresa: int, id_planilha: int):
     return jsonify({"fila": item}), 200
 
 
+@bp.post("/cargas/<int:id_empresa>/<int:id_planilha>/cancelar")
+@login_required
+@requer_cargas_ciss
+def cancelar_carga(id_empresa: int, id_planilha: int):
+    """Cancela no Fusion (`cancelaCarga`) uma carga já enviada — só carga,
+    nunca pré-carga. Não consulta o CISS: a carga cancelada é a que está
+    na fila local como `ENVIADA`."""
+    saida = service.cancelar_carga_enviada(get_db(), _fusion_client(), id_empresa, id_planilha)
+    if saida["status"] == "cancelada":
+        return jsonify(saida), 200
+    codigo = 502 if saida["status"] == "erro" else 409
+    return jsonify({"error": saida["motivo"], **saida}), codigo
+
+
 @bp.get("/cargas/<int:id_empresa>/<int:id_planilha>/reenvios")
 @login_required
 @requer_cargas_ciss

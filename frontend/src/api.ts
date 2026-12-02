@@ -267,6 +267,15 @@ export function marcarCargaFusionIntegrada(
   return request(`/api/cargas/${idEmpresa}/${idPlanilha}/marcar-integrada`, { method: "POST" });
 }
 
+/** Cancela no Fusion (cancelaCarga) uma carga já enviada — só carga, nunca
+ * pré-carga. O romaneio fica Cancelado no Fusion e as entregas voltam soltas. */
+export function cancelarCargaFusion(
+  idEmpresa: number,
+  idPlanilha: number
+): Promise<{ status: "cancelada"; fila: ItemFilaFusion }> {
+  return request(`/api/cargas/${idEmpresa}/${idPlanilha}/cancelar`, { method: "POST" });
+}
+
 /** Reenvio manual avulso de um pedido dentro de uma carga já enviada —
  * cross-docking. Só `saveEntregaServico` (`podeformarcarga: "S"`), nunca
  * `saveCarga` de novo: fica disponível na tela "Formação de carga" do

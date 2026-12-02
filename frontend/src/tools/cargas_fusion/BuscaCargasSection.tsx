@@ -1,5 +1,6 @@
 import {
   BadgeCheck,
+  Ban,
   ChevronDown,
   ChevronRight,
   LoaderCircle,
@@ -27,6 +28,7 @@ import { ApiError } from "@/api";
 import {
   useBuscarCargaPorDocumento,
   useBuscarCargas,
+  useCancelarCarga,
   useCargaPreview,
   useEmpresasCargasFusion,
   useEnviarCarga,
@@ -213,6 +215,7 @@ export function BuscaCargasSection({
   const [dtSaidaEscolhida, setDtSaidaEscolhida] = useState(amanhaAs(7));
   const [itensSelecionados, setItensSelecionados] = useState<Set<number> | null>(null);
   const [confirmarReenvio, setConfirmarReenvio] = useState(false);
+  const [confirmarCancelamento, setConfirmarCancelamento] = useState(false);
   // Snapshot do que foi enviado com sucesso (só carga — pré-carga não abre
   // esse diálogo) — a prévia pode mudar (item_fila atualiza) depois do
   // envio, então o modal mostra o que foi mandado, não o estado atual.
@@ -256,6 +259,7 @@ export function BuscaCargasSection({
   const enviarPreCarga = useEnviarPreCarga();
   const enviarPreCargaSolta = useEnviarPreCargaSolta();
   const marcarIntegrada = useMarcarCargaIntegrada();
+  const cancelar = useCancelarCarga();
   const reenviarPedidoSolto = useReenviarPedidoCargaSolto();
 
   // Chegou aqui vinda da fila (histórico): abre a prévia direto, sem
@@ -268,6 +272,7 @@ export function BuscaCargasSection({
       setDtSaidaEscolhida(amanhaAs(7));
       setItensSelecionados(null);
       setConfirmarReenvio(false);
+      setConfirmarCancelamento(false);
       setCargaEnviada(null);
     }
   }, [cargaPreSelecionada]);
@@ -286,6 +291,7 @@ export function BuscaCargasSection({
     mensagemDeErro(enviar.error) ??
     mensagemDeErro(enviarPreCarga.error) ??
     mensagemDeErro(marcarIntegrada.error) ??
+    mensagemDeErro(cancelar.error) ??
     mensagemDeErro(reenviarPedidoSolto.error) ??
     mensagemDeErro(empresas.error);
 
@@ -294,6 +300,7 @@ export function BuscaCargasSection({
     enviar.reset();
     enviarPreCarga.reset();
     marcarIntegrada.reset();
+    cancelar.reset();
     buscaDocumento.mutate(termoDocumento.trim(), {
       onSuccess: (resultado) => {
         setMotoristaEscolhido(null);
@@ -301,6 +308,7 @@ export function BuscaCargasSection({
         setDtSaidaEscolhida(amanhaAs(7));
         setItensSelecionados(null);
         setConfirmarReenvio(false);
+      setConfirmarCancelamento(false);
         setCargaEnviada(null);
         setSelecionada({ tipo: "carga", idEmpresa: resultado.id_empresa, idPlanilha: resultado.id_planilha });
       },
@@ -312,6 +320,7 @@ export function BuscaCargasSection({
     enviar.reset();
     enviarPreCarga.reset();
     marcarIntegrada.reset();
+    cancelar.reset();
     if (mostrarCargasCiss) {
       busca.mutate({ dataInicial, dataFinal, idEmpresa: filtroEmpresaId, ocultarEnviadas, apenasFusion });
     }
@@ -328,11 +337,13 @@ export function BuscaCargasSection({
     enviar.reset();
     enviarPreCarga.reset();
     marcarIntegrada.reset();
+    cancelar.reset();
     setMotoristaEscolhido(null);
     setVeiculoEscolhido(null);
     setDtSaidaEscolhida(amanhaAs(7));
     setItensSelecionados(null);
     setConfirmarReenvio(false);
+      setConfirmarCancelamento(false);
     setCargaEnviada(null);
     setSelecionada(
       linha.tipo === "carga"
@@ -415,6 +426,16 @@ export function BuscaCargasSection({
       itens: itensSelecionados ? Array.from(itensSelecionados) : undefined,
       forcar,
     });
+  }
+
+  // Só carga real enviada por esta tool (nunca pré-carga): cancelaCarga no
+  // Fusion, romaneio fica Cancelado e as entregas voltam soltas.
+  function cancelarCargaNoFusion() {
+    if (!selecionada || selecionada.tipo !== "carga") return;
+    cancelar.mutate(
+      { idEmpresa: selecionada.idEmpresa, idPlanilha: selecionada.idPlanilha },
+      { onSettled: () => setConfirmarCancelamento(false) }
+    );
   }
 
   function marcarIntegradaManualmente() {
@@ -716,6 +737,15 @@ export function BuscaCargasSection({
                 </p>
               )}
 
+              {previewCarga.data.item_fila?.status === "CANCELADA" && (
+                <p className="rounded-md bg-yellow-500/10 px-3 py-2.5 text-sm text-foreground">
+                  Esta carga foi cancelada no Fusion em{" "}
+                  {formatarData(previewCarga.data.item_fila.cancelada_em)}. Reenviar usa o mesmo
+                  código ({selecionada.idEmpresa}_{selecionada.idPlanilha}) — não testado se o Fusion
+                  reaproveita o romaneio cancelado ou cria outro.
+                </p>
+              )}
+
               {somentePedidosSoltos && (
                 <p className="rounded-md bg-yellow-500/10 px-3 py-2.5 text-sm text-foreground">
                   Envio empacotado em carga desligado (SOMENTE_PEDIDOS_SOLTOS) — esta carga precisa
@@ -725,11 +755,45 @@ export function BuscaCargasSection({
 
               <div className="flex flex-wrap gap-2">
                 {previewCarga.data.item_fila?.status === "ENVIADA" && !confirmarReenvio ? (
-                  !somentePedidosSoltos && (
-                    <Button type="button" variant="outline" onClick={() => setConfirmarReenvio(true)}>
-                      Reenviar mesmo assim
-                    </Button>
-                  )
+                  <>
+                    {!somentePedidosSoltos && !confirmarCancelamento && (
+                      <Button type="button" variant="outline" onClick={() => setConfirmarReenvio(true)}>
+                        Reenviar mesmo assim
+                      </Button>
+                    )}
+                    {!previewCarga.data.item_fila.integrada_manualmente &&
+                      (confirmarCancelamento ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            onClick={cancelarCargaNoFusion}
+                            disabled={cancelar.isPending}
+                          >
+                            {cancelar.isPending ? <LoaderCircle className="animate-spin" /> : <Ban />}
+                            Confirmar cancelamento no Fusion
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => setConfirmarCancelamento(false)}
+                            disabled={cancelar.isPending}
+                          >
+                            Voltar
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setConfirmarCancelamento(true)}
+                          title="cancelaCarga: o romaneio fica Cancelado no Fusion e as entregas voltam soltas."
+                        >
+                          <Ban />
+                          Cancelar no Fusion
+                        </Button>
+                      ))}
+                  </>
                 ) : (
                   <>
                     {!somentePedidosSoltos && (
@@ -764,6 +828,18 @@ export function BuscaCargasSection({
               </div>
 
               {!somentePedidosSoltos && enviar.isSuccess && <ResultadoEnvio resultado={enviar.data} />}
+              {confirmarCancelamento && (
+                <p className="rounded-md bg-destructive/10 px-3 py-2.5 text-sm text-foreground">
+                  Cancela a carga {selecionada.idEmpresa}_{selecionada.idPlanilha} no Fusion: o romaneio
+                  fica <strong>Cancelado</strong> (não é apagado) e as entregas voltam soltas. Os
+                  pedidos continuam existindo no Fusion.
+                </p>
+              )}
+              {cancelar.isSuccess && (
+                <p className="flex items-center gap-2 rounded-md bg-green-500/10 px-3 py-2.5 text-sm text-foreground">
+                  <Ban className="size-4" /> Carga cancelada no Fusion.
+                </p>
+              )}
               {marcarIntegrada.isSuccess && (
                 <p className="flex items-center gap-2 rounded-md bg-green-500/10 px-3 py-2.5 text-sm text-foreground">
                   <BadgeCheck className="size-4" /> Marcada como integrada — não vai ser reenviada sem

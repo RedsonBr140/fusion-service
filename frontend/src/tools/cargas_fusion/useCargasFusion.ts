@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   buscarCargaFusionPorDocumento,
+  cancelarCargaFusion,
   enviarCargaFusion,
   getAppConfig,
   getCargaFusionPreview,
@@ -135,6 +136,20 @@ export function useReenviarPedidoCargaSolto() {
     onSuccess: (_dados, variaveis) => {
       queryClient.invalidateQueries({
         queryKey: ["cargas-fusion", "reenvios", variaveis.idEmpresa, variaveis.idPlanilha],
+      });
+    },
+  });
+}
+
+export function useCancelarCarga() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ idEmpresa, idPlanilha }: { idEmpresa: number; idPlanilha: number }) =>
+      cancelarCargaFusion(idEmpresa, idPlanilha),
+    onSuccess: (_dados, variaveis) => {
+      queryClient.invalidateQueries({ queryKey: ["cargas-fusion", "fila"] });
+      queryClient.invalidateQueries({
+        queryKey: ["cargas-fusion", "preview", variaveis.idEmpresa, variaveis.idPlanilha],
       });
     },
   });

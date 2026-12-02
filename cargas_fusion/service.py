@@ -1290,6 +1290,7 @@ def _linha_fila(linha: sqlite3.Row) -> dict[str, object]:
         "tentativas": linha["tentativas"],
         "enviado_em": _sqlite_utc_iso(linha["enviado_em"]),
         "integrada_manualmente": bool(linha["integrada_manualmente"]),
+        "cancelada_em": _sqlite_utc_iso(linha["cancelada_em"]),
     }
 
 
@@ -1370,7 +1371,7 @@ def _marcar_enviada_na_fila(
             "enviado_em, integrada_manualmente) "
             "VALUES (?, ?, 'ENVIADA', NULL, '[]', 0, CURRENT_TIMESTAMP, ?) "
             "ON CONFLICT (id_empresa, id_planilha) DO UPDATE SET "
-            "status = 'ENVIADA', motivo = NULL, "
+            "status = 'ENVIADA', motivo = NULL, cancelada_em = NULL, "
             "enviado_em = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP, "
             "integrada_manualmente = excluded.integrada_manualmente",
             (id_empresa, id_planilha, int(integrada_manualmente)),
@@ -1385,6 +1386,61 @@ def marcar_integrada_manualmente(conn: sqlite3.Connection, id_empresa: int, id_p
     por aqui sem querer. `processar_envio` trata essa marcação exatamente
     como um envio real: recusa reenviar sem `forcar=True`."""
     return _marcar_enviada_na_fila(conn, id_empresa, id_planilha, integrada_manualmente=True)
+
+
+def cancelar_carga_enviada(
+    conn: sqlite3.Connection,
+    fusion_client: FusionClient | None,
+    id_empresa: int,
+    id_planilha: int,
+) -> dict:
+    """Cancela no Fusion uma **carga** (`saveCarga`, `codigo_erp =
+    "{id_empresa}_{id_planilha}"`) enviada por esta tool — nunca pré-carga
+    nem pedido solto (esses não têm carga no Fusion pra cancelar).
+
+    Só para linha `ENVIADA` e não `integrada_manualmente`: carga marcada
+    manualmente foi integrada por fora, com outro código (ou nenhum) — o
+    `cancelaCarga` com o nosso código não acharia nada. `dt_cancel` é o
+    momento do clique, em Brasília.
+
+    O romaneio fica `Cancelado` no Fusion, com as entregas soltas
+    (`LimpaCargaDaEntrega`, ver `FusionClient.cancela_carga`). **Não
+    apaga** o romaneio: apagar é `remove_romaneio.php` no portal, que
+    recusa (`bloqueado`) romaneio internalizado — ver CLAUDE.md, "Cancelar
+    e apagar carga já enviada".
+
+    Sucesso grava `CANCELADA` na fila; a carga volta à listagem e pode ser
+    reenviada (mesmo `codigo_erp` — não testado se o Fusion reaproveita o
+    romaneio cancelado ou cria outro)."""
+    item = buscar_item_fila(conn, id_empresa, id_planilha)
+    if item is None or item["status"] != "ENVIADA":
+        return {"status": "nao_enviada", "motivo": "Só dá pra cancelar uma carga já enviada ao Fusion."}
+    if item["integrada_manualmente"]:
+        return {
+            "status": "integrada_manualmente",
+            "motivo": "Carga marcada como integrada manualmente — não foi enviada por esta tool, "
+            "cancele direto no Fusion.",
+        }
+    if fusion_client is None:
+        return {"status": "erro", "motivo": "Fusion não configurado."}
+
+    dt_cancel = datetime.now(timezone.utc).astimezone(_FUSO_BRASILIA).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        resultado = fusion_client.cancela_carga(codigo_carga(id_empresa, id_planilha), dt_cancel)
+    except FusionUnavailable:
+        return {"status": "erro", "motivo": "Fusion indisponível."}
+
+    sucesso, motivo = _resultado_indica_sucesso(resultado)
+    if not sucesso:
+        return {"status": "erro", "motivo": motivo, "resultado": resultado}
+
+    with conn:
+        conn.execute(
+            "UPDATE cargas_fusion_fila SET status = 'CANCELADA', cancelada_em = CURRENT_TIMESTAMP, "
+            "motivo = ?, updated_at = CURRENT_TIMESTAMP WHERE id_empresa = ? AND id_planilha = ?",
+            (f"Cancelada no Fusion em {dt_cancel}.", id_empresa, id_planilha),
+        )
+    return {"status": "cancelada", "resultado": resultado, "fila": buscar_item_fila(conn, id_empresa, id_planilha)}
 
 
 def _resultado_indica_sucesso(resultado: object) -> tuple[bool, str | None]:

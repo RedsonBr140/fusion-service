@@ -59,6 +59,8 @@ def _migrar(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE cargas_fusion_entrega_track ADD COLUMN cargas_ciss TEXT")
         if "cargas_ciss_em" not in colunas:
             conn.execute("ALTER TABLE cargas_fusion_entrega_track ADD COLUMN cargas_ciss_em TEXT")
+    if _tabela_existe(conn, "cargas_fusion_fila"):
+        _migrar_fila_cancelada(conn)
     if _tabela_existe(conn, "cargas_fusion_precarga_fila"):
         colunas = _colunas(conn, "cargas_fusion_precarga_fila")
         if "veiculo_codigo_erp" not in colunas:
@@ -70,6 +72,31 @@ def _migrar(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE cargas_fusion_precarga_fila "
                 "ADD COLUMN modo TEXT NOT NULL DEFAULT 'BUNDLE' CHECK (modo IN ('BUNDLE', 'SOLTA'))"
             )
+
+
+_CHECK_FILA_ANTIGO = "CHECK (status IN ('PENDENTE', 'ENVIADA'))"
+_CHECK_FILA_NOVO = "CHECK (status IN ('PENDENTE', 'ENVIADA', 'CANCELADA'))"
+
+
+def _migrar_fila_cancelada(conn: sqlite3.Connection) -> None:
+    """Status `CANCELADA` + coluna `cancelada_em` (botão "Cancelar no
+    Fusion"). sqlite não altera `CHECK` com `ALTER TABLE`: a tabela é
+    recriada a partir do próprio SQL guardado em `sqlite_master` (mesma
+    ordem de colunas, inclusive as que entraram por `ALTER` antes), só
+    com o `CHECK` trocado, e os dados copiados."""
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cargas_fusion_fila'"
+    ).fetchone()["sql"]
+    if _CHECK_FILA_ANTIGO in sql:
+        sql_nova = sql.replace(_CHECK_FILA_ANTIGO, _CHECK_FILA_NOVO).replace(
+            "cargas_fusion_fila", "cargas_fusion_fila_nova", 1
+        )
+        conn.execute(sql_nova)
+        conn.execute("INSERT INTO cargas_fusion_fila_nova SELECT * FROM cargas_fusion_fila")
+        conn.execute("DROP TABLE cargas_fusion_fila")
+        conn.execute("ALTER TABLE cargas_fusion_fila_nova RENAME TO cargas_fusion_fila")
+    if "cancelada_em" not in _colunas(conn, "cargas_fusion_fila"):
+        conn.execute("ALTER TABLE cargas_fusion_fila ADD COLUMN cancelada_em TEXT")
 
 
 def init_database(path: str | Path) -> None:

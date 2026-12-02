@@ -62,12 +62,14 @@ CREATE TABLE IF NOT EXISTS cargas_fusion_fila (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     id_empresa            INTEGER NOT NULL,
     id_planilha           INTEGER NOT NULL,
-    status                TEXT NOT NULL DEFAULT 'PENDENTE' CHECK (status IN ('PENDENTE', 'ENVIADA')),
+    status                TEXT NOT NULL DEFAULT 'PENDENTE' CHECK (status IN ('PENDENTE', 'ENVIADA', 'CANCELADA')),
     motivo                TEXT,
     avisos                TEXT NOT NULL DEFAULT '[]',
     tentativas            INTEGER NOT NULL DEFAULT 0,
     enviado_em            TEXT,
     integrada_manualmente INTEGER NOT NULL DEFAULT 0,
+    -- cancelaCarga pela tela (cancelar_carga_enviada); zera num reenvio.
+    cancelada_em          TEXT,
     created_at            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at            TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (id_empresa, id_planilha)

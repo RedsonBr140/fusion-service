@@ -171,7 +171,9 @@ export interface ItemFilaFusion {
   id: number;
   id_empresa: number;
   id_planilha: number;
-  status: "PENDENTE" | "ENVIADA";
+  /** `CANCELADA`: cancelada no Fusion pelo botão "Cancelar no Fusion"
+   * (cancelaCarga). Volta à listagem e pode ser reenviada. */
+  status: "PENDENTE" | "ENVIADA" | "CANCELADA";
   motivo: string | null;
   avisos: string[];
   tentativas: number;
@@ -179,6 +181,7 @@ export interface ItemFilaFusion {
   /** true quando a carga foi marcada como enviada sem chamar o Fusion
    * (já tinha sido integrada por fora desta tool) — ver marcarCargaIntegrada. */
   integrada_manualmente: boolean;
+  cancelada_em: string | null;
 }
 
 /** Reenvio manual avulso de um pedido dentro de uma carga já enviada —

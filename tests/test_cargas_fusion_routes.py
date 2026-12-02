@@ -1588,3 +1588,63 @@ def test_enviar_carga_cliente_nao_sincronizado_fica_pendente(client, app, config
     assert corpo["status"] == "pendente"
     assert "Cliente invalido" in corpo["motivo"]
     assert fusion.enviado is None
+
+
+class _FusionCancelaFalso(FusionClienteFalso):
+    def __init__(self, resultado_cancela=None, **kwargs):
+        super().__init__(**kwargs)
+        self._resultado_cancela = resultado_cancela or {"success": True, "errors": []}
+        self.cancelado = None
+
+    def cancela_carga(self, codigo_erp, dt_cancel):
+        self.cancelado = codigo_erp
+        return self._resultado_cancela
+
+
+def test_cancelar_carga_enviada(client, app, config):
+    from cargas_fusion import service
+
+    usuario_com_a_tool(client, config)
+    conn = connect(config.database_path)
+    service._marcar_enviada_na_fila(conn, 3, 22099141)
+    conn.close()
+    fusion = _FusionCancelaFalso()
+    app.config["FUSION_CLIENT"] = fusion
+
+    resp = client.post(f"{PREFIXO}/cargas/3/22099141/cancelar")
+
+    assert resp.status_code == 200
+    assert resp.get_json()["fila"]["status"] == "CANCELADA"
+    assert fusion.cancelado == "3_22099141"
+
+
+def test_cancelar_carga_nao_enviada_409(client, app, config):
+    usuario_com_a_tool(client, config)
+    fusion = _FusionCancelaFalso()
+    app.config["FUSION_CLIENT"] = fusion
+
+    resp = client.post(f"{PREFIXO}/cargas/3/22099141/cancelar")
+
+    assert resp.status_code == 409
+    assert fusion.cancelado is None
+
+
+def test_cancelar_carga_recusada_pelo_fusion_502(client, app, config):
+    from cargas_fusion import service
+
+    usuario_com_a_tool(client, config)
+    conn = connect(config.database_path)
+    service._marcar_enviada_na_fila(conn, 3, 22099141)
+    conn.close()
+    app.config["FUSION_CLIENT"] = _FusionCancelaFalso(
+        resultado_cancela={"success": False, "errors": ["Romaneio nao econtrado"]}
+    )
+
+    resp = client.post(f"{PREFIXO}/cargas/3/22099141/cancelar")
+
+    assert resp.status_code == 502
+    assert "Romaneio nao econtrado" in resp.get_json()["error"]
+
+
+def test_cancelar_carga_exige_login(client):
+    assert client.post(f"{PREFIXO}/cargas/3/22099141/cancelar").status_code == 401

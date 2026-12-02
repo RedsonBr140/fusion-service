@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, LoaderCircle, PackageCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Ban, ChevronDown, ChevronRight, LoaderCircle, PackageCheck, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -26,6 +26,14 @@ function StatusBadge({ item }: { item: ItemFilaFusion }) {
       <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2 py-0.5 text-xs font-medium text-foreground">
         <PackageCheck className="size-3" />
         {item.integrada_manualmente ? "Marcada manualmente" : "Enviada"}
+      </span>
+    );
+  }
+  if (item.status === "CANCELADA") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-yellow-500/10 px-2 py-0.5 text-xs font-medium text-foreground">
+        <Ban className="size-3" />
+        Cancelada no Fusion
       </span>
     );
   }
