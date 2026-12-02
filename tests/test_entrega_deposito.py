@@ -13,7 +13,13 @@ from cargas_fusion import entrega_deposito as ed
 from integrations import ciss_escrita
 from integrations.ciss import validate_readonly_query
 from integrations.ciss_escrita import ItemPreCarga, PreCargaNova, PreCargaRecusada
-from integrations.entrega_deposito import FiltroInvalido, FiltrosPesquisa, montar_pesquisa, montar_produtos
+from integrations.entrega_deposito import (
+    FiltroInvalido,
+    FiltrosPesquisa,
+    montar_outros,
+    montar_pesquisa,
+    montar_produtos,
+)
 
 
 def _filtros(**kw):
@@ -32,7 +38,8 @@ def _filtros(**kw):
 
 def test_pesquisa_params_batem_com_os_marcadores_e_e_so_leitura():
     sql, params = montar_pesquisa(
-        _filtros(empresas_venda=(1,), numero_nota=167639, numero_pedido=616672, subprodutos=(5,), bairro="centro")
+        _filtros(empresas_venda=(1,), documento=628859, subprodutos=(5,), bairro="centro", regioes=(3,),
+                 cidades=(10,), canal_venda=1, tipo_documento="O")
     )
     validate_readonly_query(sql)
     assert sql.count("?") == len(params)
@@ -41,10 +48,37 @@ def test_pesquisa_params_batem_com_os_marcadores_e_e_so_leitura():
     assert "%CENTRO%" in params
 
 
+def test_documento_procura_em_todo_tipo_como_a_tela():
+    """Package cache: o mesmo número vai pra nota/cupom (3), condicional (4),
+    pedido (5) e `iddocumento` no SELECT externo."""
+    sql, params = montar_pesquisa(_filtros(documento=628859))
+    assert "PR.NUMCUPOMFISCAL = ?" in sql and "CONDICIONAL.IDCONDICIONAL = ?" in sql
+    assert "ORCAMENTO.IDORCAMENTO = ?" in sql and "IDDOCUMENTO = ?" in sql
+    assert params.count(628859) == 5
+    assert "3=3" not in sql and "4=4" not in sql and "5=5" not in sql
+
+
 def test_pesquisa_sem_filtro_opcional_deixa_slots_verdadeiros():
     sql, params = montar_pesquisa(_filtros())
     assert sql.count("?") == len(params)
-    assert "5=5" in sql and "3=3" in sql and "2=2" in sql
+    assert "5=5" in sql and "3=3" in sql and "2=2" in sql and "7=7" in sql
+
+
+def test_previsao_de_entrega_usa_dtini_dtfim_ou_horario():
+    sql, _ = montar_pesquisa(_filtros(tipo_busca="P"))
+    assert "DBA.DTINI" in sql and "PR.DTMOVIMENTO BETWEEN" not in sql
+    sql, params = montar_pesquisa(_filtros(tipo_busca="P", hora_inicial="08:00", hora_final="18:00:00"))
+    assert "PR.DTPREVENTREGA BETWEEN CAST(? AS TIMESTAMP)" in sql
+    assert "2026-11-01 08:00:00" in params and "2026-12-02 18:00:00" in params
+    # Emissão ignora horário, como a tela (campo desabilitado)
+    sql, _ = montar_pesquisa(_filtros(hora_inicial="08:00"))
+    assert "DTPREVENTREGA BETWEEN" not in sql
+
+
+def test_outros_itens_por_pre_nota():
+    sql, params = montar_outros(22330641)
+    validate_readonly_query(sql)
+    assert sql.count("?") == 1 and params == [22330641]
 
 
 @pytest.mark.parametrize(
@@ -211,15 +245,6 @@ def conn(tmp_path):
     c.close()
 
 
-class _EscritaFalsa:
-    def __init__(self):
-        self.chamadas = []
-
-    def gravar_pre_cargas(self, pre_cargas, id_usuario):
-        self.chamadas.append((pre_cargas, id_usuario))
-        return [500 + i for i in range(len(pre_cargas))]
-
-
 class _CissFalso:
     def get_itens_pre_carga(self, id_precarga):
         return [
@@ -247,41 +272,63 @@ class _FusionFalso:
 
 
 def _gerar(conn):
-    return ed.gerar_lote(
-        conn, _EscritaFalsa(), [PreCargaNova("a", (_item(),)), PreCargaNova("b", (_item(),))],
-        usuario="usuario", id_usuario_ciss=999,
-    )
+    escrita = _EscritaFalsa()
+    for desc in ("a", "b"):
+        ed.gerar_pre_carga(conn, escrita, PreCargaNova(desc, (_item(),)), usuario="usuario", id_usuario_ciss=999)
+    return escrita
+
+
+class _EscritaFalsa:
+    """Um id por gravação, como o contador do CISS."""
+
+    def __init__(self):
+        self.proximo = 500
+
+    def gravar_pre_cargas(self, pre_cargas, id_usuario):
+        assert len(pre_cargas) == 1
+        self.proximo += 1
+        return [self.proximo - 1]
+
+
+MOT, VEI = {"codigo_erp": "9", "nome": "M"}, {"codigo_erp": "4", "placa": "ABC1234"}
+
+
+def test_gravar_registra_pre_carga_sem_lote_e_tira_do_envio_automatico(conn):
+    _gerar(conn)
+    assert [p["id_precarga"] for p in ed.listar_pre_cargas_sem_lote(conn)] == [501, 500]
+    assert ed.pre_cargas_em_lote(conn) == {(1, 500), (1, 501)}
 
 
 def test_lote_vira_uma_carga_com_pedidos_pc_de_cada_pre_carga(conn):
-    lote = _gerar(conn)
+    _gerar(conn)
+    lote = ed.criar_lote(conn, [(1, 500), (1, 501)], usuario="usuario", id_usuario_ciss=999)
     assert lote["codigo_erp"] == f"PCL_1_{lote['id']}"
-    assert ed.pre_cargas_em_lote(conn) == {(1, 500), (1, 501)}
-
-    mot = {"codigo_erp": "9", "nome": "M"}
-    vei = {"codigo_erp": "4", "placa": "ABC1234"}
-    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, mot, vei)
+    assert ed.listar_pre_cargas_sem_lote(conn) == []
+    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, MOT, VEI)
     assert not bloq
     assert [s["pedido_erp"] for s in servico] == ["501_PC500", "502_PC501"]
     assert [e["seq_entrega"] for e in carga["cargas"][0]["entregas_carga"]] == ["1", "2"]
     assert carga["cargas"][0]["codigo_erp"] == lote["codigo_erp"]
     assert carga["cargas"][0]["codmotorista"] == "9"
+    with pytest.raises(ed.LoteInvalido, match="já está no lote"):
+        ed.criar_lote(conn, [(1, 500)], usuario="usuario", id_usuario_ciss=999)
 
 
 def test_sem_motorista_bloqueia_e_envio_marca_fila(conn):
-    lote = _gerar(conn)
-    *_, bloq, _ = ed.montar_payload_lote(_CissFalso(), lote, None, None)
+    _gerar(conn)
+    provisorio = ed.lote_provisorio(conn, [(1, 500), (1, 501)])
+    *_, bloq, _ = ed.montar_payload_lote(_CissFalso(), provisorio, None, None)
     assert any("motorista" in a for a in bloq)
 
-    mot, vei = {"codigo_erp": "9", "nome": "M"}, {"codigo_erp": "4", "placa": "ABC1234"}
-    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, mot, vei)
+    lote = ed.criar_lote(conn, [(1, 500), (1, 501)], usuario="usuario", id_usuario_ciss=999)
+    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, MOT, VEI)
     fusion = _FusionFalso()
-    saida = ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=mot, veiculo=vei,
+    saida = ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=MOT, veiculo=VEI,
                            clientes_por_idclifor={})
     assert saida["status"] == "enviado" and len(fusion.cargas) == 1
     from cargas_fusion import service
     assert {(1, 500), (1, 501)} <= service.pre_cargas_ja_enviadas(conn)
-    again = ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=mot, veiculo=vei,
+    again = ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=MOT, veiculo=VEI,
                            clientes_por_idclifor={})
     assert again["status"] == "ja_enviado" and len(fusion.cargas) == 1
 
@@ -290,7 +337,24 @@ def test_requisicao_rejeita_empresas_de_estoque_misturadas():
     item = {"id_empresa_venda": 1, "id_planilha": 1, "id_produto": 1, "id_subproduto": 1, "numsequencia": 1,
             "id_local_retirada": 1, "tipo_documento": "N", "quantidade": "1"}
     with pytest.raises(ed.LoteInvalido):
-        ed.pre_cargas_da_requisicao({"pre_cargas": [
-            {"descricao": "a", "itens": [{**item, "id_empresa_estoque": 1}]},
-            {"descricao": "b", "itens": [{**item, "id_empresa_estoque": 2}]},
+        ed.pre_carga_da_requisicao({"descricao": "a", "itens": [
+            {**item, "id_empresa_estoque": 1}, {**item, "id_empresa_estoque": 2},
         ]})
+
+
+def test_migracao_tira_not_null_do_lote(tmp_path):
+    import sqlite3
+    caminho = tmp_path / "velho.db"
+    c = sqlite3.connect(caminho)
+    c.execute("CREATE TABLE entrega_deposito_lote (id INTEGER PRIMARY KEY)")
+    c.execute("CREATE TABLE entrega_deposito_lote_precarga (lote_id INTEGER NOT NULL, id_empresa INTEGER NOT NULL, "
+              "id_precarga INTEGER NOT NULL, descricao TEXT NOT NULL, PRIMARY KEY (id_empresa, id_precarga))")
+    c.execute("INSERT INTO entrega_deposito_lote VALUES (1)")
+    c.execute("INSERT INTO entrega_deposito_lote_precarga VALUES (1, 1, 7, 'X')")
+    c.commit(); c.close()
+    database.init_database(caminho)
+    c = database.connect(caminho)
+    linha = c.execute("SELECT lote_id, id_precarga, usuario FROM entrega_deposito_lote_precarga").fetchone()
+    assert tuple(linha) == (1, 7, None)
+    c.execute("INSERT INTO entrega_deposito_lote_precarga (id_empresa, id_precarga, descricao) VALUES (1, 8, 'Y')")
+    c.close()

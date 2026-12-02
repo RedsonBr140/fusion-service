@@ -61,6 +61,7 @@ def _migrar(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE cargas_fusion_entrega_track ADD COLUMN cargas_ciss_em TEXT")
     if _tabela_existe(conn, "cargas_fusion_fila"):
         _migrar_fila_cancelada(conn)
+    _migrar_entrega_deposito(conn)
     if _tabela_existe(conn, "cargas_fusion_precarga_fila"):
         colunas = _colunas(conn, "cargas_fusion_precarga_fila")
         if "veiculo_codigo_erp" not in colunas:
@@ -76,6 +77,31 @@ def _migrar(conn: sqlite3.Connection) -> None:
 
 _CHECK_FILA_ANTIGO = "CHECK (status IN ('PENDENTE', 'ENVIADA'))"
 _CHECK_FILA_NOVO = "CHECK (status IN ('PENDENTE', 'ENVIADA', 'CANCELADA'))"
+
+
+def _migrar_entrega_deposito(conn: sqlite3.Connection) -> None:
+    """A primeira versão da Entrega Depósito formava o lote na geração
+    (`lote_id NOT NULL`); agora cada "Gravar" registra uma pré-carga ainda
+    sem lote. sqlite não altera NOT NULL: recria a tabela copiando o que
+    houver."""
+    if not _tabela_existe(conn, "entrega_deposito_lote_precarga"):
+        return
+    info = {row["name"]: row for row in conn.execute("PRAGMA table_info(entrega_deposito_lote_precarga)")}
+    if not info["lote_id"]["notnull"] and "usuario" in info:
+        return
+    conn.execute("ALTER TABLE entrega_deposito_lote_precarga RENAME TO entrega_deposito_lote_precarga_old")
+    conn.execute("DROP INDEX IF EXISTS idx_entrega_deposito_lote_precarga_lote")
+    conn.execute(
+        "CREATE TABLE entrega_deposito_lote_precarga ("
+        "lote_id INTEGER REFERENCES entrega_deposito_lote (id), id_empresa INTEGER NOT NULL, "
+        "id_precarga INTEGER NOT NULL, descricao TEXT NOT NULL, usuario TEXT, "
+        "criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id_empresa, id_precarga))"
+    )
+    conn.execute(
+        "INSERT INTO entrega_deposito_lote_precarga (lote_id, id_empresa, id_precarga, descricao) "
+        "SELECT lote_id, id_empresa, id_precarga, descricao FROM entrega_deposito_lote_precarga_old"
+    )
+    conn.execute("DROP TABLE entrega_deposito_lote_precarga_old")
 
 
 def _migrar_fila_cancelada(conn: sqlite3.Connection) -> None:

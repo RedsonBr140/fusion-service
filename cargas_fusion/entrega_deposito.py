@@ -6,11 +6,12 @@ pré-carga no CISS"):
 
 1. pesquisa de documentos e produtos — o SQL da própria tela
    (`integrations/entrega_deposito.py`);
-2. gerar: uma pré-carga por documento selecionado, gravadas no CISS numa
-   transação só (`CissEscritaClient.gravar_pre_cargas`), com
-   `IDUSUARIO` = quem está logado nesta ferramenta. As pré-cargas geradas
-   formam um lote local (`entrega_deposito_lote`);
-3. enviar o lote: `saveEntregaServico` de cada pedido (código
+2. gravar: os "Produtos selecionados" viram **uma** pré-carga (podem vir
+   de mais de um documento), gravada no CISS numa transação só
+   (`CissEscritaClient.gravar_pre_cargas`), com `IDUSUARIO` = quem está
+   logado nesta ferramenta. Fica registrada aqui, ainda sem lote;
+3. enviar: as pré-cargas escolhidas viram um lote (`entrega_deposito_lote`)
+   e vão ao Fusion — `saveEntregaServico` de cada pedido (código
    `{orc}_PC{id_precarga}`, o mesmo de uma pré-carga avulsa) e um
    `saveCarga` único (`PCL_{empresa}_{lote}`) com motorista e veículo
    escolhidos na tela. Cada pré-carga do lote fica `ENVIADA` em
@@ -78,10 +79,15 @@ def _data(valor, rotulo: str) -> date:
         raise FiltroInvalido(f"{rotulo} inválida.") from None
 
 
+def _hora_texto(valor) -> str | None:
+    texto = str(valor or "").strip()
+    return texto or None
+
+
 def filtros_da_requisicao(corpo: Mapping[str, object]) -> FiltrosPesquisa:
     texto = lambda chave: (str(corpo.get(chave) or "").strip() or None)  # noqa: E731
     tipo = texto("tipo_documento")
-    if tipo is not None and tipo not in ("N", "C", "O", "D"):
+    if tipo is not None and tipo not in ("N", "E", "C", "O"):
         raise FiltroInvalido("Tipo de documento inválido.")
     return FiltrosPesquisa(
         empresas_estoque=_inteiros(corpo.get("empresas_estoque")),
@@ -89,64 +95,53 @@ def filtros_da_requisicao(corpo: Mapping[str, object]) -> FiltrosPesquisa:
         data_final=_data(corpo.get("data_final"), "Data final"),
         locais_retirada=_inteiros(corpo.get("locais_retirada")),
         empresas_venda=_inteiros(corpo.get("empresas_venda")),
+        tipo_busca=(texto("tipo_busca") or "E"),
+        hora_inicial=_hora_texto(corpo.get("hora_inicial")),
+        hora_final=_hora_texto(corpo.get("hora_final")),
+        cidades=_inteiros(corpo.get("cidades")),
+        regioes=_inteiros(corpo.get("regioes")),
         tipo_documento=tipo,
+        canal_venda=_inteiro(corpo.get("canal_venda")),
+        documento=_inteiro(corpo.get("documento")),
         id_clifor=_inteiro(corpo.get("id_clifor")),
-        numero_documento=_inteiro(corpo.get("numero_documento")),
-        numero_nota=_inteiro(corpo.get("numero_nota")),
-        numero_pedido=_inteiro(corpo.get("numero_pedido")),
-        subprodutos=_inteiros(corpo.get("subprodutos")),
         bairro=texto("bairro"),
         endereco=texto("endereco"),
-        id_cidade=_inteiro(corpo.get("id_cidade")),
+        subprodutos=_inteiros(corpo.get("subprodutos")),
+        cep_inicial=_inteiro(corpo.get("cep_inicial")),
+        cep_final=_inteiro(corpo.get("cep_final")),
+        listas_presente=_inteiros(corpo.get("listas_presente")),
     )
 
 
-def descricao_padrao(id_documento, nome_cliente) -> str:
-    """Descrição sugerida da pré-carga: documento + cliente com pontos no
-    lugar de espaço (o padrão que os usuários digitam no CISSPoder), cortada
-    no tamanho da coluna (`DESCRPRECARGA`, 30). Editável na tela."""
-    nome = ".".join((nome_cliente or "").split())  # como digitam na tela: 628989.DANIEL.PEDRO
-    texto = f"{id_documento or ''}.{nome}".strip(".")
-    return texto[:TAMANHO_DESCRICAO_PRE_CARGA]
+def _item_da_requisicao(item: Mapping[str, object]) -> ItemPreCarga:
+    try:
+        return ItemPreCarga(
+            id_empresa_venda=int(item["id_empresa_venda"]),
+            id_planilha=int(item["id_planilha"]),
+            id_produto=int(item["id_produto"]),
+            id_subproduto=int(item["id_subproduto"]),
+            numsequencia=int(item["numsequencia"]),
+            id_local_retirada=int(item["id_local_retirada"]),
+            id_empresa_estoque=int(item["id_empresa_estoque"]),
+            tipo_documento=str(item["tipo_documento"]),
+            quantidade=Decimal(str(item["quantidade"])),
+        )
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        raise LoteInvalido("Item de pré-carga inválido.") from None
 
 
-def pre_cargas_da_requisicao(corpo: Mapping[str, object]) -> list[PreCargaNova]:
-    """`{"pre_cargas": [{"descricao": ..., "itens": [{chave do item +
-    "quantidade"}]}]}` — uma pré-carga por documento, como a tela gera."""
-    pre_cargas = corpo.get("pre_cargas")
-    if not isinstance(pre_cargas, list) or not pre_cargas:
-        raise LoteInvalido("Nenhum documento selecionado para gerar pré-carga.")
-    saida: list[PreCargaNova] = []
-    for pc in pre_cargas:
-        if not isinstance(pc, Mapping):
-            raise LoteInvalido("Pré-carga inválida.")
-        itens: list[ItemPreCarga] = []
-        for item in pc.get("itens") or []:
-            try:
-                quantidade = Decimal(str(item["quantidade"]))
-                itens.append(
-                    ItemPreCarga(
-                        id_empresa_venda=int(item["id_empresa_venda"]),
-                        id_planilha=int(item["id_planilha"]),
-                        id_produto=int(item["id_produto"]),
-                        id_subproduto=int(item["id_subproduto"]),
-                        numsequencia=int(item["numsequencia"]),
-                        id_local_retirada=int(item["id_local_retirada"]),
-                        id_empresa_estoque=int(item["id_empresa_estoque"]),
-                        tipo_documento=str(item["tipo_documento"]),
-                        quantidade=quantidade,
-                    )
-                )
-            except (KeyError, TypeError, ValueError, InvalidOperation):
-                raise LoteInvalido("Item de pré-carga inválido.") from None
-        itens = [i for i in itens if i.quantidade > 0]
-        if not itens:
-            raise LoteInvalido("Nenhum produto selecionado para efetuar a gravação!")
-        saida.append(PreCargaNova(descricao=str(pc.get("descricao") or ""), itens=tuple(itens)))
-    empresas = {i.id_empresa_estoque for pc in saida for i in pc.itens}
-    if len(empresas) != 1:
-        raise LoteInvalido("Um lote não pode misturar empresas de estoque.")
-    return saida
+def pre_carga_da_requisicao(corpo: Mapping[str, object]) -> PreCargaNova:
+    """`{"descricao": ..., "itens": [...]}` — os "Produtos selecionados" da
+    tela viram **uma** pré-carga, como no `of_grava_precarga` (os itens podem
+    vir de mais de um documento)."""
+    itens = [_item_da_requisicao(i) for i in corpo.get("itens") or []]
+    if not itens:
+        raise LoteInvalido("Nenhum produto selecionado para efetuar a gravação!")
+    if any(i.quantidade <= 0 for i in itens):
+        raise LoteInvalido("Gravação abortada! Nenhuma quantidade informada!")
+    if len({i.id_empresa_estoque for i in itens}) != 1:
+        raise LoteInvalido("Uma pré-carga não pode misturar empresas de estoque.")
+    return PreCargaNova(descricao=str(corpo.get("descricao") or ""), itens=tuple(itens))
 
 
 # --- Lote (sqlite) ---------------------------------------------------------
@@ -202,34 +197,89 @@ def codigo_lote(id_empresa: int, lote_id: int) -> str:
     return f"PCL_{id_empresa}_{lote_id}"
 
 
-def gerar_lote(
-    conn: sqlite3.Connection,
-    escrita_client,
-    pre_cargas: Sequence[PreCargaNova],
-    *,
-    usuario: str,
-    id_usuario_ciss: int,
+def gerar_pre_carga(
+    conn: sqlite3.Connection, escrita_client, pre_carga: PreCargaNova, *, usuario: str, id_usuario_ciss: int
 ) -> dict:
-    """Grava as pré-cargas no CISS (tudo ou nada) e registra o lote. O CISS
-    vem primeiro: se o sqlite falhar depois, as pré-cargas já existem lá — o
-    log guarda os ids pra registrar à mão."""
-    ids = escrita_client.gravar_pre_cargas(list(pre_cargas), id_usuario_ciss)
-    id_empresa = pre_cargas[0].itens[0].id_empresa_estoque
-    logger.info("Entrega Depósito: pré-cargas %s gravadas no CISS por %s", ids, usuario)
+    """Grava a pré-carga no CISS e a registra aqui, ainda sem lote. O CISS
+    vem primeiro: se o sqlite falhar depois, a pré-carga já existe lá — o
+    log guarda o id pra registrar à mão."""
+    (id_precarga,) = escrita_client.gravar_pre_cargas([pre_carga], id_usuario_ciss)
+    id_empresa = pre_carga.itens[0].id_empresa_estoque
+    logger.info("Entrega Depósito: pré-carga %s gravada no CISS por %s", id_precarga, usuario)
     with conn:
-        cursor = conn.execute(
+        conn.execute(
+            "INSERT INTO entrega_deposito_lote_precarga (id_empresa, id_precarga, descricao, usuario) "
+            "VALUES (?, ?, ?, ?)",
+            (id_empresa, id_precarga, pre_carga.descricao.strip().upper(), usuario),
+        )
+    return {"id_empresa": id_empresa, "id_precarga": id_precarga, "descricao": pre_carga.descricao.strip().upper()}
+
+
+def listar_pre_cargas_sem_lote(conn: sqlite3.Connection) -> list[dict]:
+    """Pré-cargas gravadas por esta tela que ainda não foram juntadas num
+    lote (o que a tela de envio ao Fusion oferece pra agrupar)."""
+    return [
+        {
+            "id_empresa": linha["id_empresa"],
+            "id_precarga": linha["id_precarga"],
+            "descricao": linha["descricao"],
+            "usuario": linha["usuario"],
+            "criado_em": service._sqlite_utc_iso(linha["criado_em"]),
+        }
+        for linha in conn.execute(
+            "SELECT * FROM entrega_deposito_lote_precarga WHERE lote_id IS NULL ORDER BY id_precarga DESC"
+        )
+    ]
+
+
+def _pre_cargas_sem_lote(conn, chaves: Sequence[tuple[int, int]]) -> list[dict]:
+    if not chaves:
+        raise LoteInvalido("Selecione ao menos uma pré-carga.")
+    linhas = []
+    for id_empresa, id_precarga in chaves:
+        linha = conn.execute(
+            "SELECT * FROM entrega_deposito_lote_precarga WHERE id_empresa = ? AND id_precarga = ?",
+            (int(id_empresa), int(id_precarga)),
+        ).fetchone()
+        if linha is None:
+            raise LoteInvalido(f"Pré-carga {id_precarga} não foi gerada por esta tela.")
+        if linha["lote_id"] is not None:
+            raise LoteInvalido(f"Pré-carga {id_precarga} já está no lote {linha['lote_id']}.")
+        linhas.append(linha)
+    if len({linha["id_empresa"] for linha in linhas}) != 1:
+        raise LoteInvalido("Um lote não pode misturar empresas.")
+    return linhas
+
+
+def lote_provisorio(conn: sqlite3.Connection, chaves: Sequence[tuple[int, int]]) -> dict:
+    """O lote como ficaria, sem gravar nada — pra conferir antes de enviar."""
+    linhas = _pre_cargas_sem_lote(conn, chaves)
+    return {
+        "id": 0,
+        "id_empresa": linhas[0]["id_empresa"],
+        "pre_cargas": [
+            {"id_empresa": l["id_empresa"], "id_precarga": l["id_precarga"], "descricao": l["descricao"]}
+            for l in sorted(linhas, key=lambda l: l["id_precarga"])
+        ],
+    }
+
+
+def criar_lote(
+    conn: sqlite3.Connection, chaves: Sequence[tuple[int, int]], *, usuario: str, id_usuario_ciss: int
+) -> dict:
+    linhas = _pre_cargas_sem_lote(conn, chaves)
+    id_empresa = linhas[0]["id_empresa"]
+    with conn:
+        lote_id = conn.execute(
             "INSERT INTO entrega_deposito_lote (id_empresa, usuario, id_usuario_ciss) VALUES (?, ?, ?)",
             (id_empresa, usuario, int(id_usuario_ciss)),
-        )
-        lote_id = cursor.lastrowid
+        ).lastrowid
         conn.execute(
-            "UPDATE entrega_deposito_lote SET codigo_erp = ? WHERE id = ?",
-            (codigo_lote(id_empresa, lote_id), lote_id),
+            "UPDATE entrega_deposito_lote SET codigo_erp = ? WHERE id = ?", (codigo_lote(id_empresa, lote_id), lote_id)
         )
         conn.executemany(
-            "INSERT INTO entrega_deposito_lote_precarga (lote_id, id_empresa, id_precarga, descricao) "
-            "VALUES (?, ?, ?, ?)",
-            [(lote_id, id_empresa, id_precarga, pc.descricao.strip().upper()) for id_precarga, pc in zip(ids, pre_cargas)],
+            "UPDATE entrega_deposito_lote_precarga SET lote_id = ? WHERE id_empresa = ? AND id_precarga = ?",
+            [(lote_id, l["id_empresa"], l["id_precarga"]) for l in linhas],
         )
     return buscar_lote(conn, lote_id)
 
@@ -416,12 +466,14 @@ __all__ = [
     "PreCargaRecusada",
     "buscar_lote",
     "codigo_lote",
-    "descricao_padrao",
-    "enviar_lote",
+        "enviar_lote",
     "filtros_da_requisicao",
-    "gerar_lote",
+    "criar_lote",
+    "gerar_pre_carga",
     "listar_lotes",
+    "listar_pre_cargas_sem_lote",
+    "lote_provisorio",
     "montar_payload_lote",
-    "pre_cargas_da_requisicao",
+    "pre_carga_da_requisicao",
     "pre_cargas_em_lote",
 ]

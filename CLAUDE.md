@@ -909,14 +909,27 @@ capturado em `docs/entrega-deposito-precarga.md` e
 - **Não implementado** da tela: regras configuráveis de bloqueio
   (crediário, WMS, entrega parcial etc.) e o modo com separação (nenhum
   ponto de retirada usa — todos `FLAGGERASEPARACAO='F'`).
-- **Fusion**: as pré-cargas de uma geração formam um **lote**
-  (`entrega_deposito_lote`, sqlite) que vai como **uma carga só**
-  (`saveCarga`, `PCL_{empresa}_{lote}`), pedidos com o código de pré-carga
-  de sempre (`{orc}_PC{id}`), motorista/veículo escolhidos na tela. Cada
+- **Tela = cópia do layout do CISSPoder** (pedido do usuário: ninguém
+  reaprende nada): mesmas abas (as outras desabilitadas), grupo de filtros,
+  grade de documentos, "Liberados"/"Outros Itens" (`d_carga_produtos_outros`),
+  setas → ⇒ ← ⇐, "Produtos selecionados", botões do rodapé desabilitados.
+  **Cada "Gravar" (barra ou Ctrl+S) = uma pré-carga** com todos os
+  "Produtos selecionados" (podem vir de vários documentos), como o
+  `of_grava_precarga`. "Documento" procura o número em nota/cupom,
+  condicional e pedido ao mesmo tempo (slots 3/4/5 + `iddocumento`, do
+  package cache). "Canal de Venda" = `ORCAMENTO.TIPOMOVIMENTO`
+  (`TIPO_MOVIMENTO_VENDA`, dropdown `d_drop_down_tipomov`).
+- **Fusion**: pré-cargas gravadas pela tela ficam em
+  `entrega_deposito_lote_precarga` sem lote; no envio ("Enviar ao Fusion")
+  as escolhidas formam um **lote** (`entrega_deposito_lote`) que vai como
+  **uma carga só** (`saveCarga`, `PCL_{empresa}_{lote}`), pedidos com o
+  código de pré-carga de sempre (`{orc}_PC{id}`), motorista/veículo
+  escolhidos no envio. O lote só é criado depois de passar sem aviso
+  bloqueante. Cada
   pré-carga do lote fica `ENVIADA` em `cargas_fusion_precarga_fila`, então
   a carga formada depois no CISS não reenvia os pedidos. Pré-carga de lote
   **nunca** entra no envio automático solto (`auto_envio` pula
-  `pre_cargas_em_lote`). As rotas do lote não passam por
+  `pre_cargas_em_lote`, que inclui as ainda sem lote). As rotas do lote não passam por
   `requer_envio_em_carga`: ir como carga é o objetivo deste fluxo.
 
 ## Discord: dois canais — erros e atividade

@@ -575,13 +575,41 @@ class CissClient:
 
     # --- Entrega Depósito (cópia da aba do CISSPoder) --------------------
 
-    def get_locais_retirada_fusion(self) -> list[dict[str, object]]:
-        """Pontos de retirada que a tela oferece: os com a integração Fusion
-        marcada (o mesmo critério de `_FILTRO_FUSION_CARGA`)."""
+    def get_locais_retirada_entrega_deposito(self) -> list[dict[str, object]]:
+        """Todos os pontos de retirada (o lookup da tela), com a marca de
+        integração Fusion — a tela pré-seleciona os marcados."""
         return self._fetch_all(
-            "SELECT IDLOCALRETIRADA, DESCRLOCALRETIRADA, FLAGGERASEPARACAO, FLAGPERMITEPRECARGASEMSEPARA "
-            "FROM LOCAL_RETIRADA WHERE FLAGUTILIZAINTEGRACAOFUSION = 'T' ORDER BY DESCRLOCALRETIRADA"
+            "SELECT IDLOCALRETIRADA, DESCRLOCALRETIRADA, FLAGGERASEPARACAO, FLAGPERMITEPRECARGASEMSEPARA, "
+            "FLAGUTILIZAINTEGRACAOFUSION FROM LOCAL_RETIRADA ORDER BY IDLOCALRETIRADA"
         )
+
+    def get_regioes(self) -> list[dict[str, object]]:
+        return self._fetch_all("SELECT IDREGIAO, DESCRREGIAO FROM TABELA_REGIAO ORDER BY IDREGIAO")
+
+    def get_canais_venda(self) -> list[dict[str, object]]:
+        """"Canal de Venda" da tela = `TIPO_MOVIMENTO_VENDA` (dropdown
+        `d_drop_down_tipomov`), filtra `ORCAMENTO.TIPOMOVIMENTO`."""
+        return self._fetch_all(
+            "SELECT IDTIPOMOVVENDA, DESCRTIPOMOVVENDA FROM TIPO_MOVIMENTO_VENDA ORDER BY IDTIPOMOVVENDA"
+        )
+
+    def buscar_cidades(self, termo: str) -> list[dict[str, object]]:
+        termo = (termo or "").strip().upper()
+        if termo.isdigit():
+            return self._fetch_all(
+                "SELECT IDCIDADE, DESCRCIDADE, UF FROM CIDADES_IBGE WHERE IDCIDADE = ?", [int(termo)]
+            )
+        return self._fetch_all(
+            "SELECT IDCIDADE, DESCRCIDADE, UF FROM CIDADES_IBGE WHERE UPPER(DESCRCIDADE) LIKE ? "
+            "ORDER BY DESCRCIDADE FETCH FIRST 50 ROWS ONLY",
+            [f"{termo}%"],
+        )
+
+    def get_outros_itens_entrega_deposito(self, id_planilha_prenota: int) -> list[dict[str, object]]:
+        from integrations.entrega_deposito import montar_outros
+
+        sql, params = montar_outros(id_planilha_prenota)
+        return self._fetch_all(sql, params, timeout=60)
 
     def pesquisar_entrega_deposito(self, filtros) -> list[dict[str, object]]:
         """A grade de documentos da Entrega Depósito — o SQL da tela

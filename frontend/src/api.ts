@@ -481,6 +481,14 @@ export function executarRastreioAgora(): Promise<ResultadoCicloRastreio> {
 
 export type LinhaCiss = Record<string, string | number | null>;
 
+export interface PreCargaGerada {
+  id_empresa: number;
+  id_precarga: number;
+  descricao: string;
+  usuario?: string | null;
+  criado_em?: string | null;
+}
+
 export interface LoteEntregaDeposito {
   id: number;
   id_empresa: number;
@@ -495,25 +503,34 @@ export interface LoteEntregaDeposito {
   tentativas: number;
   criado_em: string | null;
   enviado_em: string | null;
-  pre_cargas: { id_empresa: number; id_precarga: number; descricao: string }[];
+  pre_cargas: PreCargaGerada[];
 }
 
 export interface FiltrosEntregaDeposito {
   empresas_estoque: number[];
   empresas_venda: number[];
+  cidades: number[];
+  regioes: number[];
+  locais_retirada: number[];
   data_inicial: string;
   data_final: string;
-  locais_retirada: number[];
-  tipo_documento?: string;
-  id_clifor?: string;
-  numero_documento?: string;
-  numero_nota?: string;
-  numero_pedido?: string;
-  bairro?: string;
-  endereco?: string;
+  tipo_busca: "E" | "P";
+  hora_inicial: string;
+  hora_final: string;
+  tipo_documento: string;
+  canal_venda: string;
+  documento: string;
+  // Filtros Avançados
+  id_clifor: string;
+  bairro: string;
+  endereco: string;
+  subprodutos: string;
+  cep_inicial: string;
+  cep_final: string;
+  listas_presente: string;
 }
 
-export interface ItemGerarPreCarga {
+export interface ItemGravarPreCarga {
   id_empresa_venda: number;
   id_planilha: number;
   id_produto: number;
@@ -525,12 +542,32 @@ export interface ItemGerarPreCarga {
   quantidade: string;
 }
 
-export function getLocaisEntregaDeposito(): Promise<{ locais: LinhaCiss[] }> {
-  return request("/api/entrega-deposito/locais");
+export function getCadastrosEntregaDeposito(): Promise<{
+  locais: LinhaCiss[];
+  regioes: LinhaCiss[];
+  canais_venda: LinhaCiss[];
+}> {
+  return request("/api/entrega-deposito/cadastros");
+}
+
+export function buscarCidadesEntregaDeposito(termo: string): Promise<{ cidades: LinhaCiss[] }> {
+  return request(`/api/entrega-deposito/cidades?termo=${encodeURIComponent(termo)}`);
 }
 
 export function pesquisarEntregaDeposito(filtros: FiltrosEntregaDeposito): Promise<{ documentos: LinhaCiss[] }> {
-  return request("/api/entrega-deposito/pesquisa", { method: "POST", body: JSON.stringify(filtros) });
+  const lista = (v: string) =>
+    v
+      .split(/[,; ]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  return request("/api/entrega-deposito/pesquisa", {
+    method: "POST",
+    body: JSON.stringify({
+      ...filtros,
+      subprodutos: lista(filtros.subprodutos),
+      listas_presente: lista(filtros.listas_presente),
+    }),
+  });
 }
 
 export function getProdutosEntregaDeposito(dados: {
@@ -538,37 +575,52 @@ export function getProdutosEntregaDeposito(dados: {
   id_planilha: number;
   tipo_documento: string;
   locais_retirada: number[];
-}): Promise<{ produtos: LinhaCiss[] }> {
+}): Promise<{ produtos: LinhaCiss[]; outros: LinhaCiss[] }> {
   return request("/api/entrega-deposito/produtos", { method: "POST", body: JSON.stringify(dados) });
 }
 
-export function gerarPreCargasEntregaDeposito(
-  pre_cargas: { descricao: string; itens: ItemGerarPreCarga[] }[],
-): Promise<{ lote: LoteEntregaDeposito }> {
-  return request("/api/entrega-deposito/gerar", { method: "POST", body: JSON.stringify({ pre_cargas }) });
+export function gravarPreCargaEntregaDeposito(dados: {
+  descricao: string;
+  itens: ItemGravarPreCarga[];
+}): Promise<{ pre_carga: PreCargaGerada }> {
+  return request("/api/entrega-deposito/gravar", { method: "POST", body: JSON.stringify(dados) });
 }
 
-export function getLotesEntregaDeposito(): Promise<{ lotes: LoteEntregaDeposito[] }> {
-  return request("/api/entrega-deposito/lotes");
+export function getPreCargasEntregaDeposito(): Promise<{
+  pre_cargas: PreCargaGerada[];
+  lotes: LoteEntregaDeposito[];
+}> {
+  return request("/api/entrega-deposito/pre-cargas");
 }
 
-export interface EnvioLoteEntregaDeposito {
+export interface EnvioEntregaDeposito {
+  pre_cargas?: { id_empresa: number; id_precarga: number }[];
   motorista_codigo_erp?: string | null;
   veiculo_codigo_erp?: string | null;
   dt_saida?: string | null;
   forcar?: boolean;
 }
 
-export function previewLoteEntregaDeposito(
-  id: number,
-  dados: EnvioLoteEntregaDeposito,
-): Promise<{ avisos: string[]; avisos_bloqueantes: string[]; payload_entregas_servico: unknown[] }> {
-  return request(`/api/entrega-deposito/lotes/${id}/preview`, { method: "POST", body: JSON.stringify(dados) });
+export interface ResultadoEnvioEntregaDeposito {
+  status: string;
+  motivo?: string;
+  avisos?: string[];
+  lote?: LoteEntregaDeposito;
 }
 
-export function enviarLoteEntregaDeposito(
+export function previewEnvioEntregaDeposito(
+  dados: EnvioEntregaDeposito,
+): Promise<{ pedidos: number; avisos: string[]; avisos_bloqueantes: string[] }> {
+  return request("/api/entrega-deposito/envio/preview", { method: "POST", body: JSON.stringify(dados) });
+}
+
+export function enviarEntregaDeposito(dados: EnvioEntregaDeposito): Promise<ResultadoEnvioEntregaDeposito> {
+  return request("/api/entrega-deposito/envio", { method: "POST", body: JSON.stringify(dados) });
+}
+
+export function reenviarLoteEntregaDeposito(
   id: number,
-  dados: EnvioLoteEntregaDeposito,
-): Promise<{ status: string; motivo?: string; avisos?: string[]; lote?: LoteEntregaDeposito }> {
+  dados: EnvioEntregaDeposito,
+): Promise<ResultadoEnvioEntregaDeposito> {
   return request(`/api/entrega-deposito/lotes/${id}/enviar`, { method: "POST", body: JSON.stringify(dados) });
 }
