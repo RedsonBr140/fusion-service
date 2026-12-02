@@ -114,6 +114,43 @@ function AvisoSetupPendente({ onSetup }: { onSetup: () => void }) {
   );
 }
 
+/** Pré-cargas sempre (é o fluxo atual); cargas do CISS só com
+ * MOSTRAR_CARGAS_CISS ligado — aí as duas viram abas, antes era uma ou
+ * outra e o histórico de pré-carga sumia. */
+function HistoricoEnvios({
+  mostrarCargasCiss,
+  onAbrirCarga,
+}: {
+  mostrarCargasCiss: boolean;
+  onAbrirCarga: (idEmpresa: number, idPlanilha: number) => void;
+}) {
+  const [aba, setAba] = useState<"pre-cargas" | "cargas">("pre-cargas");
+  if (!mostrarCargasCiss) return <HistoricoPreCargaSection />;
+  return (
+    <>
+      <div className="flex w-fit gap-2 rounded-md border border-border p-1">
+        <Button
+          type="button"
+          size="sm"
+          variant={aba === "pre-cargas" ? "default" : "ghost"}
+          onClick={() => setAba("pre-cargas")}
+        >
+          Pré-cargas
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={aba === "cargas" ? "default" : "ghost"}
+          onClick={() => setAba("cargas")}
+        >
+          Cargas
+        </Button>
+      </div>
+      {aba === "pre-cargas" ? <HistoricoPreCargaSection /> : <HistoricoSection onAbrirCarga={onAbrirCarga} />}
+    </>
+  );
+}
+
 export function CargasFusionPage() {
   const fusionAuth = useFusionServiceAuth();
   const appConfig = useAppConfig(fusionAuth.status === "ready");
@@ -198,12 +235,9 @@ export function CargasFusionPage() {
                   somentePedidosSoltos={somentePedidosSoltos}
                 />
               )}
-              {atual.chave === "historico" &&
-                (mostrarCargasCiss ? (
-                  <HistoricoSection onAbrirCarga={abrirCargaDoHistorico} />
-                ) : (
-                  <HistoricoPreCargaSection />
-                ))}
+              {atual.chave === "historico" && (
+                <HistoricoEnvios mostrarCargasCiss={mostrarCargasCiss} onAbrirCarga={abrirCargaDoHistorico} />
+              )}
               {atual.chave === "rastreio" && <RastreioSection />}
               {atual.chave === "metricas" && <MetricasSection />}
               {atual.chave === "diagnostico" && (
