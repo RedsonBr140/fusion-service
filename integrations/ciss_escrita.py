@@ -22,11 +22,20 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
-from integrations.ciss import CissDbError, CissDbUnavailable, _limpar, _load_driver
+from integrations.ciss import (
+    CissDbError,
+    CissDbUnavailable,
+    _limpar,
+    _load_driver,
+    _normalizar_valor,
+    validate_readonly_query,
+)
+from integrations.entrega_deposito import montar_produtos
 
 if TYPE_CHECKING:
     from config import CissDbConfig
@@ -42,6 +51,15 @@ TABELAS_ESCRITA_PERMITIDAS = frozenset(
         "DBA.EVENTOS_FUSION_TRACK",
         "DBA.ITENS_DEVOLVIDOS_FUSION_TRACK",
         "DBA.CARGAS_CISS_FUSION_TRACK",
+        # Geração de pré-carga, cópia da aba Entrega Depósito do CISSPoder
+        # (decisão do negócio, 2026-12-02 — ver CLAUDE.md, "Geração de
+        # pré-carga no CISS"). Só o SQL fixo de `gravar_pre_cargas` escreve
+        # nelas, na mesma sequência e colunas que a tela do CISSPoder.
+        "DBA.CONFIG_CONTADOR",
+        "DBA.PRE_CARGA",
+        "DBA.PRE_CARGA_PROD",
+        "DBA.PRECARGA_LOGISTICA_MOVIMENTO",
+        "DBA.HISTORICO_LOGISTICA_MOVIMENTO",
     }
 )
 
@@ -346,6 +364,109 @@ def linha_identica(
     return True
 
 
+# --- Pré-carga (Entrega Depósito) -----------------------------------------
+#
+# Mesma sequência que a tela grava, capturada do package cache do DB2
+# (docs/entrega-deposito-sql/gravacao_capturada.sql): trava a linha do
+# contador, lê, devolve +N, e por item PRE_CARGA_PROD →
+# PRECARGA_LOGISTICA_MOVIMENTO → HISTORICO_LOGISTICA_MOVIMENTO ('PRC').
+# Colunas exatamente as que o CISSPoder manda; o resto do schema fica no
+# default (IDRAMIFICACAO=1 e IDUSUARIO nulo no histórico, flags 'F' no
+# PRE_CARGA) — igual à tela, que não tem essas colunas nos DataWindows.
+CONTADOR_PRE_CARGA = "CTDPRECARGA"
+SQL_CONTADOR_EXISTE = "SELECT COUNT(*) AS N FROM DBA.CONFIG_CONTADOR WHERE DESCRCONTADOR = ?"
+SQL_CONTADOR_TRAVAR = "UPDATE DBA.CONFIG_CONTADOR SET DESCRCONTADOR = DESCRCONTADOR WHERE DESCRCONTADOR = ?"
+SQL_CONTADOR_LER = "SELECT IDCONTADOR FROM DBA.CONFIG_CONTADOR WHERE DESCRCONTADOR = ?"
+# DESCRLABEL não é reescrito (a tela regrava 'CONTADOR DE PRÉ-CARGA'): a base
+# não é Unicode e o valor já está lá — reescrever só arriscaria o acento.
+SQL_CONTADOR_AVANCAR = "UPDATE DBA.CONFIG_CONTADOR SET IDCONTADOR = ? WHERE DESCRCONTADOR = ?"
+SQL_AGORA = "SELECT CURRENT TIMESTAMP AS AGORA FROM SYSIBM.SYSDUMMY1"
+# FLAGENTREGABLOQUEADA não é coluna de PRODUTO_RETIRAR: a tela lê da
+# PRODUTO_RETIRAR_SALDOS_VIEW (ramo de nota da pesquisa).
+SQL_ITEM_RETIRAR = (
+    "SELECT PR.FLAGENTREGUE, PR.IDEMPRESABAIXAEST, "
+    "(SELECT MAX(V.FLAGENTREGABLOQUEADA) FROM DBA.PRODUTO_RETIRAR_SALDOS_VIEW V "
+    " WHERE V.IDEMPRESA = PR.IDEMPRESA AND V.IDPLANILHA = PR.IDPLANILHA AND V.IDPRODUTO = PR.IDPRODUTO "
+    " AND V.IDSUBPRODUTO = PR.IDSUBPRODUTO AND V.NUMSEQUENCIA = PR.NUMSEQUENCIA "
+    " AND V.IDLOCALRETIRADA = PR.IDLOCALRETIRADA) AS FLAGENTREGABLOQUEADA "
+    "FROM DBA.PRODUTO_RETIRAR PR "
+    "WHERE PR.IDEMPRESA = ? AND PR.IDPLANILHA = ? AND PR.IDPRODUTO = ? AND PR.IDSUBPRODUTO = ? "
+    "AND PR.NUMSEQUENCIA = ? AND PR.IDLOCALRETIRADA = ?"
+)
+# Pedido de venda: PRENOTA_LOGISTICA_MOVIMENTO pelo orçamento da pré-nota
+# (mesma junção do CISS Agent, `PreCargaMovimentoSql.select_pedido_pre_carga`).
+# Nota: NOTA_LOGISTICA_MOVIMENTO pela planilha da nota e a sequência do item
+# (61 de 62 itens de nota das pré-cargas manuais de 2026-11 batem por
+# NUMSEQUENCIA; NUMSEQUENCIAORIGEM fica de reserva).
+SQL_MOV_LOGISTICA = (
+    "SELECT COALESCE("
+    "(SELECT PLM.IDMOVLOGISTICA FROM DBA.ORCAMENTO_PRE_NOTA OPN "
+    " JOIN DBA.PRENOTA_LOGISTICA_MOVIMENTO PLM ON PLM.IDEMPRESA = OPN.IDEMPRESAPRENOTA "
+    "  AND PLM.IDORCAMENTO = OPN.IDORCAMENTO "
+    " WHERE OPN.IDEMPRESAPRENOTA = ? AND OPN.IDPLANILHAPRENOTA = ? AND PLM.IDPRODUTO = ? "
+    " AND PLM.IDSUBPRODUTO = ? AND PLM.NUMSEQUENCIA = ? FETCH FIRST 1 ROW ONLY), "
+    "(SELECT NLM.IDMOVLOGISTICA FROM DBA.NOTA_LOGISTICA_MOVIMENTO NLM "
+    " WHERE NLM.IDEMPRESA = ? AND NLM.IDPLANILHA = ? AND NLM.NUMSEQUENCIA = ? FETCH FIRST 1 ROW ONLY), "
+    "(SELECT NLM.IDMOVLOGISTICA FROM DBA.NOTA_LOGISTICA_MOVIMENTO NLM "
+    " WHERE NLM.IDEMPRESA = ? AND NLM.IDPLANILHA = ? AND NLM.NUMSEQUENCIA = ? FETCH FIRST 1 ROW ONLY)"
+    ") AS IDMOVLOGISTICA FROM SYSIBM.SYSDUMMY1"
+)
+SQL_MAX_HISTORICO = (
+    "SELECT MAX(NUMSEQUENCIA) AS N FROM DBA.HISTORICO_LOGISTICA_MOVIMENTO WHERE IDMOVLOGISTICA = ?"
+)
+SQL_INSERT_PRE_CARGA = (
+    "INSERT INTO DBA.PRE_CARGA (IDPRECARGA, DESCRPRECARGA, IDEMPRESA, IDUSUARIO, DTMOVIMENTO, "
+    "FLAGCONFERIDA, DTALTERACAO) VALUES (?, ?, ?, ?, ?, 'F', ?)"
+)
+SQL_INSERT_PRE_CARGA_PROD = (
+    "INSERT INTO DBA.PRE_CARGA_PROD (IDPRECARGA, IDPRODUTO, IDSUBPRODUTO, QTDPRODUTO, IDPLANILHAVENDA, "
+    "NUMSEQUENCIAVENDA, IDPONTORETIRADA, IDEMPRESAVENDA, IDEMPRESABAIXAEST, ORDEMLANCAMENTO) "
+    "VALUES (?, ?, ?, CAST(? AS DECIMAL(15,3)), ?, ?, ?, ?, ?, 1)"
+)
+SQL_INSERT_PRECARGA_LOGISTICA = (
+    "INSERT INTO DBA.PRECARGA_LOGISTICA_MOVIMENTO (IDPRECARGA, IDEMPRESAVENDA, IDPLANILHAVENDA, "
+    "NUMSEQUENCIAVENDA, IDPRODUTO, IDSUBPRODUTO, IDMOVLOGISTICA) VALUES (?, ?, ?, ?, ?, ?, ?)"
+)
+SQL_INSERT_HISTORICO_PRC = (
+    "INSERT INTO DBA.HISTORICO_LOGISTICA_MOVIMENTO (IDMOVLOGISTICA, NUMSEQUENCIA, IDEMPRESA, IDDOCUMENTO, "
+    "ORIGEMMOVIMENTO, IDPRODUTO, IDSUBPRODUTO, NUMSEQUENCIAPROD, QUANTIDADE, DTMOVIMENTO, NUMSEQUENCIAORIGEM) "
+    "VALUES (?, ?, ?, ?, 'PRC', ?, ?, ?, CAST(? AS DECIMAL(12,3)), ?, ?)"
+)
+TAMANHO_DESCRICAO_PRE_CARGA = 30
+
+
+class PreCargaRecusada(CissDbError):
+    """A gravação não passou numa validação da tela original (saldo,
+    entrega bloqueada, item já entregue, movimento logístico ausente).
+    Nada foi gravado — a transação inteira volta."""
+
+
+@dataclass(frozen=True)
+class ItemPreCarga:
+    """Um produto de um documento, como a grade de produtos da tela mostra
+    (`PRODUTO_RETIRAR`): a chave do item mais a quantidade escolhida."""
+
+    id_empresa_venda: int
+    id_planilha: int
+    id_produto: int
+    id_subproduto: int
+    numsequencia: int
+    id_local_retirada: int
+    id_empresa_estoque: int
+    tipo_documento: str
+    quantidade: Decimal
+
+
+@dataclass(frozen=True)
+class PreCargaNova:
+    descricao: str
+    itens: tuple[ItemPreCarga, ...]
+
+
+def _chave_item(id_empresa, id_planilha, id_produto, id_subproduto, numsequencia, id_local) -> tuple:
+    return (int(id_empresa), int(id_planilha), int(id_produto), int(id_subproduto), int(numsequencia), int(id_local))
+
+
 def _params(linha: dict[str, object], colunas: tuple[tuple[str, str], ...]) -> list[object]:
     faltando = [nome for nome, _ in colunas if nome not in linha]
     if faltando:
@@ -409,6 +530,203 @@ class CissEscritaClient:
         ]
         if comandos:
             self._executar_lote(comandos)
+
+    def gravar_pre_cargas(self, pre_cargas: Sequence[PreCargaNova], id_usuario: int) -> list[int]:
+        """Grava pré-cargas como a aba Entrega Depósito do CISSPoder, **todas
+        numa transação só**: ou todas entram, ou nada (rollback). Devolve os
+        `IDPRECARGA` na ordem recebida.
+
+        Dentro da mesma transação, antes de escrever: trava o contador, relê
+        o saldo de cada documento com o próprio SQL da tela
+        (`d_carga_produtos`, saldo − pré-carga em aberto), e recusa
+        (`PreCargaRecusada`) item já entregue, com entrega bloqueada
+        (financeiro pendente), sem movimento logístico, ou quantidade acima
+        do disponível — somando o mesmo item entre pré-cargas do lote."""
+        if not pre_cargas:
+            return []
+        for pc in pre_cargas:
+            if not pc.itens:
+                raise PreCargaRecusada("Nenhum produto selecionado para efetuar a gravação!")
+            descricao = (pc.descricao or "").strip()
+            if not descricao:
+                raise PreCargaRecusada("Informe a descrição da pré-carga.")
+            if len(descricao) > TAMANHO_DESCRICAO_PRE_CARGA:
+                raise PreCargaRecusada(f"Descrição da pré-carga passa de {TAMANHO_DESCRICAO_PRE_CARGA} caracteres.")
+            if len({item.id_empresa_estoque for item in pc.itens}) != 1:
+                raise PreCargaRecusada("Uma pré-carga não pode misturar empresas de estoque.")
+            for item in pc.itens:
+                if item.quantidade <= 0:
+                    raise PreCargaRecusada("Gravação abortada! Nenhuma quantidade informada!")
+
+        def executar(ler, escrever) -> list[int]:
+            if int(ler(SQL_CONTADOR_EXISTE, [CONTADOR_PRE_CARGA])[0]["N"]) != 1:
+                raise PreCargaRecusada("Contador CTDPRECARGA não encontrado em CONFIG_CONTADOR.")
+            escrever(SQL_CONTADOR_TRAVAR, [CONTADOR_PRE_CARGA])
+            proximo = int(ler(SQL_CONTADOR_LER, [CONTADOR_PRE_CARGA])[0]["IDCONTADOR"])
+            escrever(SQL_CONTADOR_AVANCAR, [proximo + len(pre_cargas), CONTADOR_PRE_CARGA])
+            agora = ler(SQL_AGORA, [])[0]["AGORA"]
+            if isinstance(agora, str):
+                agora = datetime.fromisoformat(agora).replace(tzinfo=None)
+
+            # Saldo atual, com o SQL da tela, uma vez por documento.
+            disponivel: dict[tuple, dict[str, object]] = {}
+            documentos = {
+                (item.id_empresa_estoque, item.id_planilha, item.tipo_documento, item.id_local_retirada)
+                for pc in pre_cargas
+                for item in pc.itens
+            }
+            for empresa, planilha, tipo, local in sorted(documentos):
+                sql, params = montar_produtos(empresa, planilha, tipo, (local,))
+                for linha in ler(sql, params):
+                    chave = _chave_item(
+                        linha["IDEMPRESA"], linha["IDPLANILHA"], linha["IDPRODUTO"],
+                        linha["IDSUBPRODUTO"], linha["NUMSEQUENCIA"], linha["IDLOCALRETIRADA"],
+                    )
+                    disponivel[chave] = linha
+
+            pedido: dict[tuple, Decimal] = {}
+            for pc in pre_cargas:
+                for item in pc.itens:
+                    chave = _chave_item(
+                        item.id_empresa_venda, item.id_planilha, item.id_produto,
+                        item.id_subproduto, item.numsequencia, item.id_local_retirada,
+                    )
+                    pedido[chave] = pedido.get(chave, Decimal(0)) + Decimal(item.quantidade)
+            for chave, quantidade in pedido.items():
+                linha = disponivel.get(chave)
+                rotulo = f"produto {chave[3]} (pré-nota {chave[1]}, sequência {chave[4]})"
+                if linha is None:
+                    raise PreCargaRecusada(f"Sem saldo a entregar para o {rotulo}.")
+                saldo = Decimal(str(linha.get("QTDSALDODISP") or 0))
+                if quantidade > saldo:
+                    raise PreCargaRecusada(
+                        f"Quantidade digitada é superior a quantidade disponível! ({rotulo}: {quantidade} > {saldo})"
+                    )
+                retirar = ler(SQL_ITEM_RETIRAR, list(chave))
+                if not retirar:
+                    raise PreCargaRecusada(f"Item não encontrado em PRODUTO_RETIRAR: {rotulo}.")
+                if (retirar[0].get("FLAGENTREGUE") or "F").strip() == "T":
+                    raise PreCargaRecusada(f"Item já entregue: {rotulo}.")
+                if (retirar[0].get("FLAGENTREGABLOQUEADA") or "F").strip() == "T":
+                    raise PreCargaRecusada(
+                        f"Entrega bloqueada (valores financeiros pendentes): {rotulo}."
+                    )
+
+            ids: list[int] = []
+            proxima_sequencia: dict[int, int] = {}
+            for deslocamento, pc in enumerate(pre_cargas):
+                id_precarga = proximo + deslocamento
+                ids.append(id_precarga)
+                id_empresa = int(pc.itens[0].id_empresa_estoque)
+                escrever(
+                    SQL_INSERT_PRE_CARGA,
+                    [id_precarga, pc.descricao.strip().upper(), id_empresa, int(id_usuario), agora, agora],
+                )
+                for item in pc.itens:
+                    chave = _chave_item(
+                        item.id_empresa_venda, item.id_planilha, item.id_produto,
+                        item.id_subproduto, item.numsequencia, item.id_local_retirada,
+                    )
+                    linha = disponivel[chave]
+                    origem = linha.get("NUMSEQUENCIAORIGEM")
+                    origem_ml = linha.get("NUMSEQUENCIAORIGEMML") or origem
+                    mov = ler(
+                        SQL_MOV_LOGISTICA,
+                        [
+                            item.id_empresa_venda, item.id_planilha, item.id_produto, item.id_subproduto, origem,
+                            item.id_empresa_venda, item.id_planilha, item.numsequencia,
+                            item.id_empresa_venda, item.id_planilha, origem,
+                        ],
+                    )[0]["IDMOVLOGISTICA"]
+                    if mov is None:
+                        raise PreCargaRecusada(
+                            f"Movimento logístico não encontrado (produto {item.id_subproduto}, "
+                            f"pré-nota {item.id_planilha}) — o CISS não gravaria o histórico."
+                        )
+                    mov = int(mov)
+                    if mov not in proxima_sequencia:
+                        maximo = ler(SQL_MAX_HISTORICO, [mov])[0]["N"]
+                        proxima_sequencia[mov] = int(maximo or 0) + 1
+                    sequencia = proxima_sequencia[mov]
+                    proxima_sequencia[mov] += 1
+
+                    quantidade = str(Decimal(item.quantidade).quantize(Decimal("0.001")))
+                    escrever(
+                        SQL_INSERT_PRE_CARGA_PROD,
+                        [
+                            id_precarga, item.id_produto, item.id_subproduto, quantidade, item.id_planilha,
+                            item.numsequencia, item.id_local_retirada, item.id_empresa_venda, id_empresa,
+                        ],
+                    )
+                    escrever(
+                        SQL_INSERT_PRECARGA_LOGISTICA,
+                        [
+                            id_precarga, item.id_empresa_venda, item.id_planilha, item.numsequencia,
+                            item.id_produto, item.id_subproduto, mov,
+                        ],
+                    )
+                    escrever(
+                        SQL_INSERT_HISTORICO_PRC,
+                        [
+                            mov, sequencia, item.id_empresa_venda, id_precarga, item.id_produto,
+                            item.id_subproduto, item.numsequencia, quantidade, agora,
+                            int(origem_ml) if origem_ml is not None else None,
+                        ],
+                    )
+            return ids
+
+        return self._transacao(executar)
+
+    def _transacao(self, funcao):
+        """Uma conexão, uma transação: `funcao(ler, escrever)` roda inteira
+        e só então commit; qualquer exceção (inclusive `PreCargaRecusada`)
+        faz rollback de tudo. `ler` só aceita leitura pura
+        (`validate_readonly_query`), `escrever` só a allow-list."""
+        driver = _load_driver()
+        try:
+            conexao = driver.connect(self._db.connection_string(), timeout=self._db.timeout)
+        except driver.Error:
+            logger.warning("Conexão ODBC (escrita) com o CISS DB2 falhou (%s em %s)", self._db.database, self._db.host)
+            raise CissDbUnavailable from None
+
+        cursor = conexao.cursor()
+
+        def ler(sql: str, params: Sequence[object]) -> list[dict[str, object]]:
+            validate_readonly_query(sql)
+            cursor.execute(sql, list(params))
+            if cursor.description is None:
+                return []
+            colunas = [coluna[0] for coluna in cursor.description]
+            return [
+                {coluna: _normalizar_valor(valor) for coluna, valor in zip(colunas, linha)}
+                for linha in cursor.fetchall()
+            ]
+
+        def escrever(sql: str, params: Sequence[object]) -> None:
+            validate_escrita_permitida(sql)
+            cursor.execute(sql, list(params))
+
+        try:
+            resultado = funcao(ler, escrever)
+            conexao.commit()
+            return resultado
+        except driver.Error as exc:
+            self._rollback(conexao, driver)
+            logger.warning("Escrita no CISS DB2 falhou (%s em %s): %s", self._db.database, self._db.host, exc)
+            raise CissDbUnavailable(str(exc)) from None
+        except BaseException:
+            self._rollback(conexao, driver)
+            raise
+        finally:
+            cursor.close()
+            conexao.close()
+
+    @staticmethod
+    def _rollback(conexao, driver) -> None:
+        try:
+            conexao.rollback()
+        except driver.Error:
+            pass
 
     def _executar(self, sql: str, params: Sequence[object] = ()) -> None:
         self._executar_lote([(sql, params)])

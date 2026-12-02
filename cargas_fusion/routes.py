@@ -1048,3 +1048,164 @@ def sincronizar_ajudante(id_: int):
         status = 404 if "não encontrado" in str(erro) else 503
         return jsonify({"error": str(erro)}), status
     return jsonify({"ajudante": linha}), 200
+
+
+# --- Entrega Depósito (geração de pré-carga no CISS) ----------------------
+#
+# Cópia da aba do CISSPoder: pesquisa, produtos e geração de pré-carga, e o
+# envio das pré-cargas geradas como uma carga só no Fusion. Ver
+# cargas_fusion/entrega_deposito.py e CLAUDE.md ("Geração de pré-carga no
+# CISS"). Não passa por `requer_envio_em_carga`: o lote existe justamente pra
+# ir como carga (decisão do negócio, 2026-12-02).
+
+from cargas_fusion import entrega_deposito as ed  # noqa: E402
+from integrations.ciss_escrita import PreCargaRecusada  # noqa: E402
+from integrations.entrega_deposito import FiltroInvalido  # noqa: E402
+
+
+@bp.get("/entrega-deposito/locais")
+@login_required
+def entrega_deposito_locais():
+    client = _ciss_client()
+    if client is None:
+        return jsonify({"error": MSG_CISS_NAO_CONFIGURADO}), 503
+    try:
+        return jsonify({"locais": client.get_locais_retirada_fusion()}), 200
+    except CissDbError:
+        return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
+
+
+@bp.post("/entrega-deposito/pesquisa")
+@login_required
+def entrega_deposito_pesquisa():
+    client = _ciss_client()
+    if client is None:
+        return jsonify({"error": MSG_CISS_NAO_CONFIGURADO}), 503
+    try:
+        filtros = ed.filtros_da_requisicao(_corpo())
+        documentos = client.pesquisar_entrega_deposito(filtros)
+    except FiltroInvalido as exc:
+        return jsonify({"error": str(exc)}), 400
+    except CissDbError:
+        return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
+    for doc in documentos:
+        doc["DESCRICAO_SUGERIDA"] = ed.descricao_padrao(doc.get("IDDOCUMENTO"), doc.get("NOME"))
+    return jsonify({"documentos": documentos}), 200
+
+
+@bp.post("/entrega-deposito/produtos")
+@login_required
+def entrega_deposito_produtos():
+    client = _ciss_client()
+    if client is None:
+        return jsonify({"error": MSG_CISS_NAO_CONFIGURADO}), 503
+    corpo = _corpo()
+    try:
+        produtos = client.get_produtos_entrega_deposito(
+            int(corpo["id_empresa_estoque"]),
+            int(corpo["id_planilha"]),
+            str(corpo["tipo_documento"]),
+            tuple(int(v) for v in corpo.get("locais_retirada") or ()),
+        )
+    except (KeyError, TypeError, ValueError, FiltroInvalido) as exc:
+        return jsonify({"error": str(exc) or "Parâmetros inválidos."}), 400
+    except CissDbError:
+        return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
+    return jsonify({"produtos": produtos}), 200
+
+
+@bp.post("/entrega-deposito/gerar")
+@login_required
+def entrega_deposito_gerar():
+    escrita = current_app.config.get("CISS_ESCRITA_CLIENT")
+    if escrita is None:
+        return jsonify({"error": MSG_CISS_NAO_CONFIGURADO}), 503
+    try:
+        id_usuario_ciss = int(g.user.get("ciss_code"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Usuário logado sem código do CISS válido."}), 400
+    try:
+        pre_cargas = ed.pre_cargas_da_requisicao(_corpo())
+        lote = ed.gerar_lote(
+            get_db(), escrita, pre_cargas, usuario=g.user.get("username") or "", id_usuario_ciss=id_usuario_ciss
+        )
+    except (ed.LoteInvalido, PreCargaRecusada) as exc:
+        return jsonify({"error": str(exc)}), 400
+    except CissDbError:
+        return jsonify({"error": "Gravação no CISS falhou — nada foi gravado. Tente novamente."}), 503
+    return jsonify({"lote": lote}), 201
+
+
+@bp.get("/entrega-deposito/lotes")
+@login_required
+def entrega_deposito_lotes():
+    return jsonify({"lotes": ed.listar_lotes(get_db())}), 200
+
+
+def _preparar_lote(lote_id: int, corpo: dict):
+    lote = ed.buscar_lote(get_db(), lote_id)
+    if lote is None:
+        return None, (jsonify({"error": "Lote não encontrado."}), 404)
+    client = _ciss_client()
+    if client is None:
+        return None, (jsonify({"error": MSG_CISS_NAO_CONFIGURADO}), 503)
+    try:
+        dt_saida = _dt_saida_da_requisicao(corpo.get("dt_saida"))
+    except service.DtSaidaInvalida:
+        return None, (jsonify({"error": MSG_DT_SAIDA_INVALIDA}), 400)
+    mot_cod = corpo.get("motorista_codigo_erp") or None
+    vei_cod = corpo.get("veiculo_codigo_erp") or None
+    try:
+        motorista = service.motorista_por_codigo_erp(_fusion_portal_client(), mot_cod) if mot_cod else None
+        veiculo = service.veiculo_por_codigo_erp(_fusion_portal_client(), vei_cod) if vei_cod else None
+        montado = ed.montar_payload_lote(client, lote, motorista, veiculo, dt_saida=dt_saida)
+    except CissDbError:
+        return None, (jsonify({"error": MSG_CISS_INDISPONIVEL}), 503)
+    except FusionPortalError:
+        return None, (jsonify({"error": "Portal do Fusion indisponível."}), 503)
+    return (lote, motorista, veiculo, *montado), None
+
+
+@bp.post("/entrega-deposito/lotes/<int:lote_id>/preview")
+@login_required
+def entrega_deposito_preview(lote_id: int):
+    preparado, erro = _preparar_lote(lote_id, _corpo())
+    if erro:
+        return erro
+    lote, motorista, veiculo, payload_carga, servico, avisos, bloqueantes, _clientes = preparado
+    return jsonify(
+        {
+            "lote": lote,
+            "motorista": motorista,
+            "veiculo": veiculo,
+            "payload_carga": payload_carga,
+            "payload_entregas_servico": servico,
+            "avisos": avisos,
+            "avisos_bloqueantes": bloqueantes,
+        }
+    ), 200
+
+
+@bp.post("/entrega-deposito/lotes/<int:lote_id>/enviar")
+@login_required
+def entrega_deposito_enviar(lote_id: int):
+    corpo = _corpo()
+    preparado, erro = _preparar_lote(lote_id, corpo)
+    if erro:
+        return erro
+    _lote, motorista, veiculo, payload_carga, servico, avisos, bloqueantes, clientes = preparado
+    saida = ed.enviar_lote(
+        get_db(),
+        _fusion_client(),
+        lote_id,
+        payload_carga,
+        servico,
+        avisos,
+        bloqueantes,
+        motorista=motorista,
+        veiculo=veiculo,
+        clientes_por_idclifor=clientes,
+        fusion_portal_client=_fusion_portal_client(),
+        forcar=bool(corpo.get("forcar")),
+    )
+    return jsonify(saida), 200

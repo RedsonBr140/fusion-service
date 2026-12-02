@@ -35,7 +35,7 @@ from integrations.ciss import CissClient
 from integrations.fusion import FusionClient
 from integrations.fusion_portal import FusionPortalClient
 
-from . import service
+from . import entrega_deposito, service
 
 logger = logging.getLogger(__name__)
 
@@ -348,7 +348,9 @@ def executar_ciclo(
         inicio_janela = max(agora - timedelta(hours=janela_horas), corte)
 
         pre_cargas = ciss.get_pre_cargas(inicio_janela, agora, limite=_LIMITE_PRE_CARGAS_POR_CICLO)
-        ja_enviadas = service.pre_cargas_ja_enviadas(conn)
+        # Pré-carga gerada pela Entrega Depósito vai ao Fusion no lote dela
+        # (uma carga só), nunca solta — ver cargas_fusion/entrega_deposito.py.
+        ja_enviadas = service.pre_cargas_ja_enviadas(conn) | entrega_deposito.pre_cargas_em_lote(conn)
 
         for pre_carga in pre_cargas:
             id_empresa = pre_carga["IDEMPRESA"]

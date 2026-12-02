@@ -263,3 +263,35 @@ CREATE TABLE IF NOT EXISTS cargas_fusion_evento (
 );
 CREATE INDEX IF NOT EXISTS idx_cargas_fusion_evento_status ON cargas_fusion_evento (status);
 CREATE INDEX IF NOT EXISTS idx_cargas_fusion_evento_t10 ON cargas_fusion_evento (t10_id);
+
+-- Entrega Depósito (cópia da aba do CISSPoder): cada geração grava N
+-- pré-cargas no CISS (DBA.PRE_CARGA, uma por documento) e vira um lote, que
+-- vai ao Fusion como uma carga só (saveCarga, codigo_erp `PCL_{e}_{id}`).
+-- As pré-cargas de um lote nunca entram no envio automático solto
+-- (auto_envio pula quem está aqui). Ver cargas_fusion/entrega_deposito.py.
+CREATE TABLE IF NOT EXISTS entrega_deposito_lote (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_empresa            INTEGER NOT NULL,
+    codigo_erp            TEXT,
+    usuario               TEXT NOT NULL,
+    id_usuario_ciss       INTEGER NOT NULL,
+    status                TEXT NOT NULL DEFAULT 'GERADO'
+                          CHECK (status IN ('GERADO', 'ENVIADO', 'FALHA')),
+    motivo                TEXT,
+    motorista_codigo_erp  TEXT,
+    motorista_nome        TEXT,
+    veiculo_codigo_erp    TEXT,
+    veiculo_descricao     TEXT,
+    tentativas            INTEGER NOT NULL DEFAULT 0,
+    criado_em             TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    enviado_em            TEXT,
+    atualizado_em         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS entrega_deposito_lote_precarga (
+    lote_id      INTEGER NOT NULL REFERENCES entrega_deposito_lote (id),
+    id_empresa   INTEGER NOT NULL,
+    id_precarga  INTEGER NOT NULL,
+    descricao    TEXT NOT NULL,
+    PRIMARY KEY (id_empresa, id_precarga)
+);
+CREATE INDEX IF NOT EXISTS idx_entrega_deposito_lote_precarga_lote ON entrega_deposito_lote_precarga (lote_id);

@@ -17,7 +17,9 @@ funções.
   método e allow-list de tabela em `validate_escrita_permitida` (hoje só
   `DBA.CARGAS_FUSION_TRACK`, `DBA.ENTREGAS_FUSION_TRACK`,
   `DBA.EVENTOS_FUSION_TRACK`, `DBA.ITENS_DEVOLVIDOS_FUSION_TRACK` e
-  `DBA.CARGAS_CISS_FUSION_TRACK`). Só MERGE/INSERT/UPDATE — com **uma**
+  `DBA.CARGAS_CISS_FUSION_TRACK`) — e, desde 2026-12-02, as cinco
+  tabelas da geração de pré-carga (ver "Geração de pré-carga no CISS").
+  Só MERGE/INSERT/UPDATE — com **uma**
   exceção de DELETE, só em `DBA.CARGAS_CISS_FUSION_TRACK`, sempre com
   `WHERE` (`TABELAS_DELETE_PERMITIDO`, decisão do negócio 2026-11-27, ver
   "Vínculo romaneio ↔ carga do CISS"). A conexão é como `DBA` (decisão do
@@ -865,6 +867,57 @@ DB2: marcador `?` sem tipo não é aceito em `MERGE ... USING (VALUES ...)`
 numa transação com rollback (linha fake `IDCARGAFUSION=-1`, removida).
 A base não é Unicode: acento (`ç`) vira caractere de substituição,
 mesmo comportamento já visível nos `REMARKS` do catálogo.
+
+## Geração de pré-carga no CISS: aba Entrega Depósito
+
+Decisão do negócio (2026-12-02, pedido explícito do usuário, ciente de que
+é escrita nas tabelas do ERP): cópia 1:1 da aba **Entrega Depósito** do
+CISSPoder, só a parte de pré-carga — filtros, pesquisa de documentos,
+produtos com saldo, e a gravação. A carga de verdade continua sendo
+fechada no CISS ("Fechamento de Carga"). Spec completa, fontes e SQL
+capturado em `docs/entrega-deposito-precarga.md` e
+`docs/entrega-deposito-sql/`.
+
+- **SQL da tela, não reescrito.** `integrations/sql/entrega_deposito_*.sql`
+  são os DataWindows `d_carga_pesquisa`/`d_carga_produtos` de
+  `logistica.pbd`, decifrados (AES-256-CBC do `pbdwe.dll`, ver a spec) e
+  conferidos contra o package cache do DB2. `integrations/entrega_deposito.py`
+  só troca os slots `N=N` por filtro parametrizado — mexer no texto dos
+  `.sql` é divergir da tela.
+- **Gravação** (`CissEscritaClient.gravar_pre_cargas`): a sequência exata
+  da tela — trava `CONFIG_CONTADOR` (`CTDPRECARGA`; id = valor lido, grava
+  +N), `PRE_CARGA`, e por item `PRE_CARGA_PROD` →
+  `PRECARGA_LOGISTICA_MOVIMENTO` → `HISTORICO_LOGISTICA_MOVIMENTO`
+  (`'PRC'`, `NUMSEQUENCIA` = MAX+1 por `IDMOVLOGISTICA`, crescendo no lote).
+  Allow-list ganhou `DBA.CONFIG_CONTADOR`, `DBA.PRE_CARGA`,
+  `DBA.PRE_CARGA_PROD`, `DBA.PRECARGA_LOGISTICA_MOVIMENTO`,
+  `DBA.HISTORICO_LOGISTICA_MOVIMENTO`. **Todas as pré-cargas de uma geração
+  numa transação só**, com releitura do saldo (o próprio `d_carga_produtos`)
+  e das recusas da tela (já entregue, `FLAGENTREGABLOQUEADA` — que vem da
+  `PRODUTO_RETIRAR_SALDOS_VIEW`, não de `PRODUTO_RETIRAR` —, sem movimento
+  logístico) dentro dela. Leituras na transação passam por
+  `validate_readonly_query` (`_transacao`).
+- `IDUSUARIO` = quem está logado nesta ferramenta (`ciss_code`, que é o
+  `USUARIO.IDUSUARIO`). `PRE_CARGA.IDEMPRESA` = empresa de estoque dos itens
+  (`IDEMPRESABAIXAEST`); uma geração não mistura empresas de estoque.
+  `DESCRLABEL` do contador não é regravado (base não Unicode, `É`).
+  Data/hora = `CURRENT TIMESTAMP` do servidor (a tela usa o relógio do PC).
+- `IDMOVLOGISTICA`: pedido via `ORCAMENTO_PRE_NOTA` →
+  `PRENOTA_LOGISTICA_MOVIMENTO` (sequência = `NUMSEQUENCIAORIGEM`); nota via
+  `NOTA_LOGISTICA_MOVIMENTO`. Conferido contra pré-carga real feita na tela
+  (797883, 4 de 4 itens).
+- **Não implementado** da tela: regras configuráveis de bloqueio
+  (crediário, WMS, entrega parcial etc.) e o modo com separação (nenhum
+  ponto de retirada usa — todos `FLAGGERASEPARACAO='F'`).
+- **Fusion**: as pré-cargas de uma geração formam um **lote**
+  (`entrega_deposito_lote`, sqlite) que vai como **uma carga só**
+  (`saveCarga`, `PCL_{empresa}_{lote}`), pedidos com o código de pré-carga
+  de sempre (`{orc}_PC{id}`), motorista/veículo escolhidos na tela. Cada
+  pré-carga do lote fica `ENVIADA` em `cargas_fusion_precarga_fila`, então
+  a carga formada depois no CISS não reenvia os pedidos. Pré-carga de lote
+  **nunca** entra no envio automático solto (`auto_envio` pula
+  `pre_cargas_em_lote`). As rotas do lote não passam por
+  `requer_envio_em_carga`: ir como carga é o objetivo deste fluxo.
 
 ## Discord: dois canais — erros e atividade
 

@@ -476,3 +476,99 @@ export function getItemRastreio(id: number): Promise<DetalheRastreio> {
 export function executarRastreioAgora(): Promise<ResultadoCicloRastreio> {
   return request("/api/rastreio/int-erp/executar-agora", { method: "POST" });
 }
+
+// --- Entrega Depósito (geração de pré-carga no CISS) ----------------------
+
+export type LinhaCiss = Record<string, string | number | null>;
+
+export interface LoteEntregaDeposito {
+  id: number;
+  id_empresa: number;
+  codigo_erp: string;
+  usuario: string;
+  status: "GERADO" | "ENVIADO" | "FALHA";
+  motivo: string | null;
+  motorista_codigo_erp: string | null;
+  motorista_nome: string | null;
+  veiculo_codigo_erp: string | null;
+  veiculo_descricao: string | null;
+  tentativas: number;
+  criado_em: string | null;
+  enviado_em: string | null;
+  pre_cargas: { id_empresa: number; id_precarga: number; descricao: string }[];
+}
+
+export interface FiltrosEntregaDeposito {
+  empresas_estoque: number[];
+  empresas_venda: number[];
+  data_inicial: string;
+  data_final: string;
+  locais_retirada: number[];
+  tipo_documento?: string;
+  id_clifor?: string;
+  numero_documento?: string;
+  numero_nota?: string;
+  numero_pedido?: string;
+  bairro?: string;
+  endereco?: string;
+}
+
+export interface ItemGerarPreCarga {
+  id_empresa_venda: number;
+  id_planilha: number;
+  id_produto: number;
+  id_subproduto: number;
+  numsequencia: number;
+  id_local_retirada: number;
+  id_empresa_estoque: number;
+  tipo_documento: string;
+  quantidade: string;
+}
+
+export function getLocaisEntregaDeposito(): Promise<{ locais: LinhaCiss[] }> {
+  return request("/api/entrega-deposito/locais");
+}
+
+export function pesquisarEntregaDeposito(filtros: FiltrosEntregaDeposito): Promise<{ documentos: LinhaCiss[] }> {
+  return request("/api/entrega-deposito/pesquisa", { method: "POST", body: JSON.stringify(filtros) });
+}
+
+export function getProdutosEntregaDeposito(dados: {
+  id_empresa_estoque: number;
+  id_planilha: number;
+  tipo_documento: string;
+  locais_retirada: number[];
+}): Promise<{ produtos: LinhaCiss[] }> {
+  return request("/api/entrega-deposito/produtos", { method: "POST", body: JSON.stringify(dados) });
+}
+
+export function gerarPreCargasEntregaDeposito(
+  pre_cargas: { descricao: string; itens: ItemGerarPreCarga[] }[],
+): Promise<{ lote: LoteEntregaDeposito }> {
+  return request("/api/entrega-deposito/gerar", { method: "POST", body: JSON.stringify({ pre_cargas }) });
+}
+
+export function getLotesEntregaDeposito(): Promise<{ lotes: LoteEntregaDeposito[] }> {
+  return request("/api/entrega-deposito/lotes");
+}
+
+export interface EnvioLoteEntregaDeposito {
+  motorista_codigo_erp?: string | null;
+  veiculo_codigo_erp?: string | null;
+  dt_saida?: string | null;
+  forcar?: boolean;
+}
+
+export function previewLoteEntregaDeposito(
+  id: number,
+  dados: EnvioLoteEntregaDeposito,
+): Promise<{ avisos: string[]; avisos_bloqueantes: string[]; payload_entregas_servico: unknown[] }> {
+  return request(`/api/entrega-deposito/lotes/${id}/preview`, { method: "POST", body: JSON.stringify(dados) });
+}
+
+export function enviarLoteEntregaDeposito(
+  id: number,
+  dados: EnvioLoteEntregaDeposito,
+): Promise<{ status: string; motivo?: string; avisos?: string[]; lote?: LoteEntregaDeposito }> {
+  return request(`/api/entrega-deposito/lotes/${id}/enviar`, { method: "POST", body: JSON.stringify(dados) });
+}

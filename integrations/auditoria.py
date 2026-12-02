@@ -216,7 +216,26 @@ def _sincronizar_cargas_ciss(args, kwargs, resultado) -> tuple[str, Campos]:
     return "🔗 CISS · CARGAS_CISS_FUSION_TRACK", campos
 
 
+def _gravar_pre_cargas(args, kwargs, resultado) -> tuple[str, Campos]:
+    pre_cargas = (args[0] if args else kwargs.get("pre_cargas")) or []
+    campos: Campos = []
+    if resultado:
+        campos.append(("Pré-cargas", _lista(f"`{i}`" for i in resultado), False))
+    campos.append(
+        (
+            "Documentos",
+            _lista(
+                sorted({f"{item.id_empresa_venda}/{item.id_planilha}" for pc in pre_cargas for item in pc.itens})
+            ),
+            False,
+        )
+    )
+    campos.append(("Itens", sum(len(pc.itens) for pc in pre_cargas), True))
+    return "📝 CISS · PRE_CARGA (Entrega Depósito)", campos
+
+
 FORMATADORES: dict[str, Callable] = {
+    "gravar_pre_cargas": _gravar_pre_cargas,
     "save_carga": _save_carga,
     "save_entrega_servico": _save_entrega_servico,
     "cancela_carga": _cancela_carga,

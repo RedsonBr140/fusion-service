@@ -573,6 +573,35 @@ class CissClient:
             (id_planilha, id_empresa, id_empresa),
         )
 
+    # --- Entrega Depósito (cópia da aba do CISSPoder) --------------------
+
+    def get_locais_retirada_fusion(self) -> list[dict[str, object]]:
+        """Pontos de retirada que a tela oferece: os com a integração Fusion
+        marcada (o mesmo critério de `_FILTRO_FUSION_CARGA`)."""
+        return self._fetch_all(
+            "SELECT IDLOCALRETIRADA, DESCRLOCALRETIRADA, FLAGGERASEPARACAO, FLAGPERMITEPRECARGASEMSEPARA "
+            "FROM LOCAL_RETIRADA WHERE FLAGUTILIZAINTEGRACAOFUSION = 'T' ORDER BY DESCRLOCALRETIRADA"
+        )
+
+    def pesquisar_entrega_deposito(self, filtros) -> list[dict[str, object]]:
+        """A grade de documentos da Entrega Depósito — o SQL da tela
+        (`d_carga_pesquisa`) com os filtros nos slots, ver
+        `integrations/entrega_deposito.py`."""
+        from integrations.entrega_deposito import montar_pesquisa
+
+        sql, params = montar_pesquisa(filtros)
+        return self._fetch_all(sql, params, timeout=180)
+
+    def get_produtos_entrega_deposito(
+        self, id_empresa_estoque: int, id_planilha: int, tipo_documento: str, locais_retirada: tuple[int, ...]
+    ) -> list[dict[str, object]]:
+        """Produtos de um documento com a quantidade disponível pra
+        pré-carga (`QTDSALDODISP`) — o SQL da tela (`d_carga_produtos`)."""
+        from integrations.entrega_deposito import montar_produtos
+
+        sql, params = montar_produtos(id_empresa_estoque, id_planilha, tipo_documento, locais_retirada)
+        return self._fetch_all(sql, params, timeout=120)
+
     def get_pre_cargas(
         self,
         data_inicial: datetime,

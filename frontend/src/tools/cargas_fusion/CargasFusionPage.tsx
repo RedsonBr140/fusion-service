@@ -5,6 +5,7 @@ import {
   History,
   Info,
   LoaderCircle,
+  PackagePlus,
   Radar,
   Settings,
   Truck,
@@ -26,6 +27,7 @@ import { AdministracaoSection } from "@/tools/cargas_fusion/AdministracaoSection
 import { BuscaCargasSection } from "@/tools/cargas_fusion/BuscaCargasSection";
 import { CadastroPessoaSection } from "@/tools/cargas_fusion/CadastroPessoaSection";
 import { DiagnosticoSection } from "@/tools/cargas_fusion/DiagnosticoSection";
+import { EntregaDepositoSection } from "@/tools/cargas_fusion/EntregaDepositoSection";
 import { EnvioAutomaticoStatus } from "@/tools/cargas_fusion/EnvioAutomaticoStatus";
 import { FusionServiceLoginForm } from "@/tools/cargas_fusion/FusionServiceLoginForm";
 import { HistoricoPreCargaSection } from "@/tools/cargas_fusion/HistoricoPreCargaSection";
@@ -43,7 +45,7 @@ import {
 import { useAppConfig } from "@/tools/cargas_fusion/useCargasFusion";
 import { useFusionServiceAuth } from "@/tools/cargas_fusion/useFusionServiceAuth";
 
-type Secao = "busca" | "historico" | "rastreio" | "metricas" | "diagnostico" | "ajudantes" | "administracao";
+type Secao = "busca" | "entrega_deposito" | "historico" | "rastreio" | "metricas" | "diagnostico" | "ajudantes" | "administracao";
 
 const NAVEGACAO: (ItemNavegacao<Secao> & { descricao: string })[] = [
   {
@@ -52,6 +54,13 @@ const NAVEGACAO: (ItemNavegacao<Secao> & { descricao: string })[] = [
     icone: Truck,
     grupo: "Operação",
     descricao: "Buscar no CISSPoder e enviar ao Fusion.",
+  },
+  {
+    chave: "entrega_deposito",
+    rotulo: "Entrega Depósito",
+    icone: PackagePlus,
+    grupo: "Operação",
+    descricao: "Gerar pré-carga no CISS (cópia da tela do CISSPoder) e enviar ao Fusion como uma carga.",
   },
   {
     chave: "historico",
@@ -235,6 +244,7 @@ export function CargasFusionPage() {
                   somentePedidosSoltos={somentePedidosSoltos}
                 />
               )}
+              {atual.chave === "entrega_deposito" && <EntregaDepositoSection />}
               {atual.chave === "historico" && (
                 <HistoricoEnvios mostrarCargasCiss={mostrarCargasCiss} onAbrirCarga={abrirCargaDoHistorico} />
               )}
