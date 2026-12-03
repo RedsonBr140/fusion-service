@@ -919,12 +919,13 @@ capturado em `docs/entrega-deposito-precarga.md` e
   condicional e pedido ao mesmo tempo (slots 3/4/5 + `iddocumento`, do
   package cache). "Canal de Venda" = `ORCAMENTO.TIPOMOVIMENTO`
   (`TIPO_MOVIMENTO_VENDA`, dropdown `d_drop_down_tipomov`).
-- **Fusion**: a lista do "Enviar ao Fusion" é lida **ao vivo do CISS**
-  (`CissClient.get_pre_cargas_sem_carga`: pré-carga que ainda existe, sem
-  item com `IDPLANILHARETIRADA`, de local com integração Fusion, últimos 30
-  dias), nunca do sqlite — pré-carga pode ser apagada ou alterada no
-  CISSPoder. Entram também as feitas no próprio CISSPoder; saem as que já
-  estão num lote ou `ENVIADA` na fila. No envio cada escolhida é
+- **Fusion**: o "Enviar ao Fusion" lista **só pré-cargas gravadas por esta
+  tela** (`entrega_deposito_lote_precarga` sem lote, últimos 30 dias —
+  decisão do usuário: as feitas no CISSPoder não entram), mas o estado vem
+  **ao vivo do CISS** (`CissClient.get_pre_cargas_sem_carga` por id: ainda
+  existe, sem item com `IDPLANILHARETIRADA`, local com integração Fusion) —
+  pré-carga pode ser apagada ou alterada no CISSPoder. Saem também as
+  `ENVIADA` na fila. No envio cada escolhida é
   reconferida no CISS (`_pre_cargas_para_lote`), e a descrição gravada no
   lote é a do CISS. Pré-carga apagada depois de entrar num lote vira aviso
   bloqueante no reenvio. As escolhidas formam um **lote** (`entrega_deposito_lote`) que vai como

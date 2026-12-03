@@ -316,18 +316,21 @@ def test_gravar_registra_pre_carga_sem_lote_e_tira_do_envio_automatico(conn):
     assert ed.pre_cargas_em_lote(conn) == {(1, 500), (1, 501)}
 
 
-def test_lista_vem_do_ciss_nao_do_sqlite(conn):
-    """Gravada aqui mas apagada no CISSPoder some; feita no CISSPoder
-    aparece, com a descrição de lá."""
+def test_lista_so_as_desta_tela_com_estado_do_ciss(conn):
+    """Gravada aqui mas apagada no CISSPoder some; alterada lá vem com a
+    descrição de lá; feita no CISSPoder não aparece."""
     _gerar(conn)  # 500 e 501 registradas aqui
     ciss = _CissFalso([(1, 501, "ALTERADA NO CISS"), (1, 777, "FEITA NO CISSPODER")])
     lista = ed.listar_pre_cargas_disponiveis(conn, ciss)
-    assert [(p["id_precarga"], p["descricao"]) for p in lista] == [(777, "FEITA NO CISSPODER"), (501, "ALTERADA NO CISS")]
+    assert [(p["id_precarga"], p["descricao"]) for p in lista] == [(501, "ALTERADA NO CISS")]
     with pytest.raises(ed.LoteInvalido, match="não existe mais no CISS"):
         ed.lote_provisorio(conn, ciss, [(1, 500)])
+    with pytest.raises(ed.LoteInvalido, match="não foi gerada por esta tela"):
+        ed.lote_provisorio(conn, ciss, [(1, 777)])
 
 
 def test_lote_vira_uma_carga_com_pedidos_pc_de_cada_pre_carga(conn):
+    _gerar(conn)
     ciss = _CissFalso()
     lote = ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [(1, 501), (1, 500)]), usuario="usuario", id_usuario_ciss=999)
     assert lote["codigo_erp"] == f"PCL_1_{lote['id']}"
@@ -348,6 +351,7 @@ def test_lote_vira_uma_carga_com_pedidos_pc_de_cada_pre_carga(conn):
 
 
 def test_criar_lote_nao_rouba_pre_carga_de_outro_lote(conn):
+    _gerar(conn)
     ciss = _CissFalso()
     provisorio = ed.lote_provisorio(conn, ciss, [(1, 500)])
     ed.criar_lote(conn, provisorio, usuario="usuario", id_usuario_ciss=999)
@@ -357,6 +361,9 @@ def test_criar_lote_nao_rouba_pre_carga_de_outro_lote(conn):
 
 
 def test_empresas_misturadas_e_lista_vazia(conn):
+    _gerar(conn)
+    conn.execute("UPDATE entrega_deposito_lote_precarga SET id_empresa = 2 WHERE id_precarga = 501")
+    conn.commit()
     ciss = _CissFalso([(1, 500, "A"), (2, 501, "B")])
     with pytest.raises(ed.LoteInvalido, match="misturar"):
         ed.lote_provisorio(conn, ciss, [(1, 500), (2, 501)])
@@ -365,6 +372,7 @@ def test_empresas_misturadas_e_lista_vazia(conn):
 
 
 def test_sem_motorista_bloqueia_e_envio_marca_fila(conn):
+    _gerar(conn)
     ciss = _CissFalso()
     provisorio = ed.lote_provisorio(conn, ciss, [(1, 500), (1, 501)])
     *_, bloq, _ = ed.montar_payload_lote(ciss, provisorio, None, None)

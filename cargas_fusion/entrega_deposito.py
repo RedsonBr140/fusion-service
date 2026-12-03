@@ -11,8 +11,9 @@ pré-carga no CISS"):
    (`CissEscritaClient.gravar_pre_cargas`), com `IDUSUARIO` = quem está
    logado nesta ferramenta. Fica registrada aqui, ainda sem lote (só pra
    `auto_envio` não mandá-la solta);
-3. enviar: a lista vem ao vivo do CISS (`listar_pre_cargas_disponiveis`),
-   nunca do sqlite — pré-carga pode ser apagada ou alterada no CISSPoder.
+3. enviar: só as pré-cargas gravadas por esta tela, com o estado lido ao
+   vivo do CISS (`listar_pre_cargas_disponiveis`) — pré-carga pode ser
+   apagada ou alterada no CISSPoder.
    As escolhidas, reconferidas no CISS, viram um lote (`entrega_deposito_lote`)
    e vão ao Fusion — `saveEntregaServico` de cada pedido (código
    `{orc}_PC{id_precarga}`, o mesmo de uma pré-carga avulsa) e um
@@ -32,7 +33,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from cargas_fusion import service
@@ -228,13 +229,25 @@ def _descricao_ciss(linha: Mapping[str, object]) -> str:
 def listar_pre_cargas_disponiveis(
     conn: sqlite3.Connection, ciss_client, *, dias: int = DIAS_PRE_CARGAS_DISPONIVEIS
 ) -> list[dict]:
-    """Pré-cargas que o envio ao Fusion oferece pra juntar num lote — lidas
-    ao vivo do CISS (pré-carga pode ser apagada ou alterada no CISSPoder),
-    nunca do sqlite: as que ainda existem, sem carga formada, de local com
-    integração Fusion, dos últimos `dias`. Tira as que já estão num lote
-    ou já foram enviadas ao Fusion por outro caminho."""
-    desde = datetime.now() - timedelta(days=int(dias))
-    excluidas = _pre_cargas_ja_em_lote(conn) | service.pre_cargas_ja_enviadas(conn)
+    """Pré-cargas que o envio ao Fusion oferece pra juntar num lote: só as
+    gravadas por esta tela (sem lote, dos últimos `dias`), mas com o estado
+    lido ao vivo do CISS — pré-carga pode ser apagada ou alterada no
+    CISSPoder. Só aparece a que ainda existe lá, sem carga formada, de
+    local com integração Fusion, e que não foi enviada por outro caminho."""
+    limite = (datetime.now(timezone.utc) - timedelta(days=int(dias))).strftime("%Y-%m-%d %H:%M:%S")
+    nossas = {
+        (linha["id_empresa"], linha["id_precarga"])
+        for linha in conn.execute(
+            "SELECT id_empresa, id_precarga FROM entrega_deposito_lote_precarga "
+            "WHERE lote_id IS NULL AND criado_em >= ?",
+            (limite,),
+        )
+    } - service.pre_cargas_ja_enviadas(conn)
+    ids = sorted({p for _e, p in nossas})
+    linhas: list[dict] = []
+    for i in range(0, len(ids), 200):
+        linhas += ciss_client.get_pre_cargas_sem_carga(ids=ids[i : i + 200])
+    linhas.sort(key=lambda l: -l["IDPRECARGA"])
     return [
         {
             "id_empresa": linha["IDEMPRESA"],
@@ -245,8 +258,8 @@ def listar_pre_cargas_disponiveis(
             "itens": linha.get("QTDITENS"),
             "documentos": linha.get("QTDDOCUMENTOS"),
         }
-        for linha in ciss_client.get_pre_cargas_sem_carga(desde=desde)
-        if (linha["IDEMPRESA"], linha["IDPRECARGA"]) not in excluidas
+        for linha in linhas
+        if (linha["IDEMPRESA"], linha["IDPRECARGA"]) in nossas
     ]
 
 
@@ -271,9 +284,12 @@ def _pre_cargas_para_lote(conn, ciss_client, chaves: Sequence[tuple[int, int]]) 
     }
     em_lote = _pre_cargas_ja_em_lote(conn)
     enviadas = service.pre_cargas_ja_enviadas(conn)
+    nossas = pre_cargas_em_lote(conn)  # toda pré-carga gravada por esta tela
     pre_cargas = []
     for chave in chaves:
         id_precarga = chave[1]
+        if chave not in nossas:
+            raise LoteInvalido(f"Pré-carga {id_precarga} não foi gerada por esta tela.")
         if chave in em_lote:
             raise LoteInvalido(f"Pré-carga {id_precarga} já está em outro lote.")
         if chave in enviadas:
@@ -299,8 +315,7 @@ def lote_provisorio(conn: sqlite3.Connection, ciss_client, chaves: Sequence[tupl
 def criar_lote(
     conn: sqlite3.Connection, provisorio: Mapping[str, object], *, usuario: str, id_usuario_ciss: int
 ) -> dict:
-    """Grava o lote de um `lote_provisorio` recém-conferido. A pré-carga
-    feita no próprio CISSPoder não tem linha aqui ainda — ganha agora."""
+    """Grava o lote de um `lote_provisorio` recém-conferido."""
     id_empresa = int(provisorio["id_empresa"])
     with conn:
         lote_id = conn.execute(

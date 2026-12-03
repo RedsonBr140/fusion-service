@@ -1429,11 +1429,11 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
               ? "Buscando pré-cargas no CISS…"
               : dados.isError
                 ? erroTexto(dados.error)
-                : "Nenhuma pré-carga sem carga nos últimos 30 dias."
+                : "Nenhuma pré-carga desta tela pendente de envio (últimos 30 dias)."
           }
         />
         <div className="-mt-2 flex items-center justify-between text-xs text-muted-foreground">
-          <span>Pré-cargas do CISS ainda sem carga, dos últimos 30 dias.</span>
+          <span>Pré-cargas gravadas nesta tela, conferidas agora no CISS (últimos 30 dias).</span>
           <Button type="button" variant="ghost" size="sm" onClick={atualizar} disabled={dados.isFetching}>
             {dados.isFetching ? <LoaderCircle className="size-4 animate-spin" /> : null}
             Atualizar
