@@ -489,6 +489,8 @@ export interface PreCargaGerada {
   criado_em?: string | null;
   itens?: number | null;
   documentos?: number | null;
+  nao_aplicavel_em?: string | null;
+  nao_aplicavel_por?: string | null;
 }
 
 export interface LoteEntregaDeposito {
@@ -591,9 +593,40 @@ export function gravarPreCargaEntregaDeposito(dados: {
 
 export function getPreCargasEntregaDeposito(): Promise<{
   pre_cargas: PreCargaGerada[];
+  nao_aplicaveis: PreCargaGerada[];
   lotes: LoteEntregaDeposito[];
 }> {
   return request("/api/entrega-deposito/pre-cargas");
+}
+
+export interface MovimentoEntrega {
+  cabecalho: LinhaCiss[];
+  situacao: LinhaCiss[];
+  pendentes: LinhaCiss[];
+  retirados: LinhaCiss[];
+  devolvidos: LinhaCiss[];
+  devolucao_nota: LinhaCiss[];
+}
+
+/** Botão "Movimento de Entrega": o relatório "Movimento de Entrega
+ *  Avançado" do CISSPoder para um documento da grade. */
+export function getMovimentoEntrega(dados: {
+  id_empresa: number;
+  id_planilha: number;
+  id_documento: number;
+  serie: string;
+  tipo_documento: string;
+}): Promise<MovimentoEntrega> {
+  return request("/api/entrega-deposito/movimento-entrega", { method: "POST", body: JSON.stringify(dados) });
+}
+
+/** Tira (ou devolve, com `nao_aplicavel: false`) pré-cargas desta tela do
+ *  envio ao Fusion. Nada muda no CISS. */
+export function marcarNaoAplicavelEntregaDeposito(dados: {
+  pre_cargas: { id_empresa: number; id_precarga: number }[];
+  nao_aplicavel: boolean;
+}): Promise<{ alteradas: number }> {
+  return request("/api/entrega-deposito/pre-cargas/nao-aplicavel", { method: "POST", body: JSON.stringify(dados) });
 }
 
 export interface EnvioEntregaDeposito {

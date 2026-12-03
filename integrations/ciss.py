@@ -615,6 +615,32 @@ class CissClient:
         sql, params = montar_outros(id_planilha_prenota)
         return self._fetch_all(sql, params, timeout=60)
 
+    def get_movimento_entrega(
+        self, id_empresa: int, id_planilha: int, id_documento: int, serie: str, tipo_documento: str
+    ) -> dict[str, list[dict[str, object]]]:
+        """O relatório do botão "Movimento de Entrega" da Entrega Depósito
+        (`d_historico_nota_logistica_avancada`), uma lista por seção — ver
+        `integrations/movimento_entrega.py`. Pedido de venda vai com o número
+        do orçamento; nota/cupom com número/série/caixa/data lidos de NOTAS."""
+        from integrations import movimento_entrega as me
+
+        if str(tipo_documento).upper() == "C":
+            raise me.MovimentoIndisponivel(
+                "O Movimento de Entrega não atende condicional (o relatório do CISSPoder não tem esse caminho)."
+            )
+        if str(tipo_documento).upper() == "O" or str(serie).strip().upper() == "PDV":
+            args = me.argumentos_pedido(id_empresa, id_planilha, id_documento)
+        else:
+            nota = self._fetch_one(me.SQL_NOTA, (int(id_empresa), int(id_planilha)))
+            if nota is None:
+                raise me.MovimentoIndisponivel("Nota não encontrada no CISS.")
+            args = me.argumentos_nota(id_empresa, id_planilha, nota)
+        saida: dict[str, list[dict[str, object]]] = {}
+        for secao in ("cabecalho", *me.SECOES):
+            sql, params = me.montar(secao, args)
+            saida[secao] = me.corrigir_literais(self._fetch_all(sql, params, timeout=120))
+        return saida
+
     def pesquisar_entrega_deposito(self, filtros) -> list[dict[str, object]]:
         """A grade de documentos da Entrega Depósito — o SQL da tela
         (`d_carga_pesquisa`) com os filtros nos slots, ver

@@ -414,5 +414,34 @@ def test_migracao_tira_not_null_do_lote(tmp_path):
     c = database.connect(caminho)
     linha = c.execute("SELECT lote_id, id_precarga, usuario FROM entrega_deposito_lote_precarga").fetchone()
     assert tuple(linha) == (1, 7, None)
+    assert "nao_aplicavel_em" in database._colunas(c, "entrega_deposito_lote_precarga")
     c.execute("INSERT INTO entrega_deposito_lote_precarga (id_empresa, id_precarga, descricao) VALUES (1, 8, 'Y')")
     c.close()
+
+
+def test_nao_aplicavel_some_do_envio_e_pode_voltar(conn):
+    _gerar(conn)
+    ciss = _CissFalso()
+    assert ed.marcar_nao_aplicavel(conn, [(1, 500)], usuario="fulano") == 1
+    assert [p["id_precarga"] for p in ed.listar_pre_cargas_disponiveis(conn, ciss)] == [501]
+    [na] = ed.listar_nao_aplicaveis(conn)
+    assert (na["id_precarga"], na["nao_aplicavel_por"]) == (500, "fulano") and na["nao_aplicavel_em"]
+    with pytest.raises(ed.LoteInvalido, match="não aplicável"):
+        ed.lote_provisorio(conn, ciss, [(1, 500)])
+    # continua fora do envio automático solto
+    assert (1, 500) in ed.pre_cargas_em_lote(conn)
+
+    ed.marcar_nao_aplicavel(conn, [(1, 500)], usuario="fulano", nao_aplicavel=False)
+    assert ed.listar_nao_aplicaveis(conn) == []
+    assert [p["id_precarga"] for p in ed.listar_pre_cargas_disponiveis(conn, ciss)] == [501, 500]
+
+
+def test_nao_aplicavel_recusa_de_fora_e_em_lote(conn):
+    _gerar(conn)
+    ciss = _CissFalso()
+    with pytest.raises(ed.LoteInvalido, match="não foi gerada"):
+        ed.marcar_nao_aplicavel(conn, [(1, 777)], usuario="x")
+    ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [(1, 500)]), usuario="x", id_usuario_ciss=1)
+    with pytest.raises(ed.LoteInvalido, match="já está no lote"):
+        ed.marcar_nao_aplicavel(conn, [(1, 501), (1, 500)], usuario="x")
+    assert ed.listar_nao_aplicaveis(conn) == []  # nada marcado: tudo ou nada

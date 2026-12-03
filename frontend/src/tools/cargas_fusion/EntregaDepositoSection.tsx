@@ -25,6 +25,7 @@ import {
   ChevronsRight,
   CircleDollarSign,
   Info,
+  Ban,
   LoaderCircle,
   MessageSquareText,
   Save,
@@ -44,6 +45,7 @@ import {
   getPreCargasEntregaDeposito,
   getProdutosEntregaDeposito,
   gravarPreCargaEntregaDeposito,
+  marcarNaoAplicavelEntregaDeposito,
   pesquisarEntregaDeposito,
   previewEnvioEntregaDeposito,
   reenviarLoteEntregaDeposito,
@@ -54,6 +56,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { MovimentoEntregaDialog } from "@/tools/cargas_fusion/MovimentoEntregaDialog";
 import { MotoristaPickerFusion } from "@/tools/cargas_fusion/MotoristaPickerFusion";
 import { VeiculoPickerFusion } from "@/tools/cargas_fusion/VeiculoPickerFusion";
 import type { MotoristaFusion, VeiculoFusion } from "@/types";
@@ -594,6 +597,10 @@ export function EntregaDepositoSection() {
   const [abaProdutos, setAbaProdutos] = useState<"liberados" | "outros">("liberados");
   const [pedirDescricao, setPedirDescricao] = useState(false);
   const [enviarAberto, setEnviarAberto] = useState(false);
+  // Linha atual da grade de documentos (a última clicada) — o que o
+  // "Movimento de Entrega" do CISSPoder usa (`dw_pesquisa.getrow()`).
+  const [docAtual, setDocAtual] = useState<string | null>(null);
+  const [movimentoAberto, setMovimentoAberto] = useState(false);
   const locaisDaPesquisa = useRef<number[]>([]);
 
   function ok() {
@@ -649,6 +656,7 @@ export function EntregaDepositoSection() {
 
   function clicarDoc(doc: Documento) {
     const k = chaveDoc(doc);
+    setDocAtual(k);
     setDocsSel((atual) =>
       filtros.multipla ? (atual.includes(k) ? atual.filter((x) => x !== k) : [...atual, k]) : [k],
     );
@@ -794,6 +802,7 @@ export function EntregaDepositoSection() {
     [cadastros.data],
   );
   const docsSelSet = useMemo(() => new Set(docsSel), [docsSel]);
+  const documentoAtual = docAtual ? documentos.find((d) => chaveDoc(d) === docAtual) : undefined;
   const pesoSelecionado = documentos
     .filter((d) => docsSelSet.has(chaveDoc(d)))
     .reduce((s, d) => s + num(d.PESORETIRAR), 0);
@@ -1154,7 +1163,6 @@ export function EntregaDepositoSection() {
           "Alterar Dados Entrega",
           "Alterar Observação",
           "Resumo de Separação",
-          "Movimento de Entrega",
         ].map((b) => (
           <span key={b} title={NAO_DISPONIVEL}>
             <Button type="button" variant="outline" size="sm" disabled>
@@ -1162,6 +1170,17 @@ export function EntregaDepositoSection() {
             </Button>
           </span>
         ))}
+        <span title={documentoAtual ? undefined : "Clique num documento da grade."}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!documentoAtual}
+            onClick={() => setMovimentoAberto(true)}
+          >
+            Movimento de Entrega
+          </Button>
+        </span>
       </div>
 
       {/* Popups */}
@@ -1206,6 +1225,18 @@ export function EntregaDepositoSection() {
         <DescricaoPreCarga gravando={gravacao.isPending} onOk={(d) => gravacao.mutate(d)} onFechar={() => setPedirDescricao(false)} />
       )}
       {enviarAberto && <EnvioFusion onFechar={() => setEnviarAberto(false)} />}
+      {movimentoAberto && documentoAtual && (
+        <MovimentoEntregaDialog
+          documento={{
+            id_empresa: num(documentoAtual.IDEMPRESA),
+            id_planilha: num(documentoAtual.IDPLANILHA),
+            id_documento: num(documentoAtual.IDDOCUMENTO),
+            serie: txt(documentoAtual.SERIENOTA),
+            tipo_documento: txt(documentoAtual.TIPODOCUMENTO),
+          }}
+          onFechar={() => setMovimentoAberto(false)}
+        />
+      )}
     </div>
   );
 }
@@ -1373,6 +1404,23 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
     onSuccess: resultado,
     onError: falhou,
   });
+  const [verNaoAplicaveis, setVerNaoAplicaveis] = useState(false);
+  const naoAplicaveis = dados.data?.nao_aplicaveis ?? [];
+  const naoAplicavel = useMutation({
+    mutationFn: (v: { pre_cargas: { id_empresa: number; id_precarga: number }[]; nao_aplicavel: boolean }) =>
+      marcarNaoAplicavelEntregaDeposito(v),
+    onSuccess: (r, v) => {
+      atualizar();
+      if (v.nao_aplicavel) setMarcadas([]);
+      setAviso({
+        tipo: "ok",
+        texto: v.nao_aplicavel
+          ? `${r.alteradas} pré-carga(s) marcada(s) como não aplicável — não vão ao Fusion.`
+          : `${r.alteradas} pré-carga(s) de volta ao envio.`,
+      });
+    },
+    onError: falhou,
+  });
   const lotesComFalha = (dados.data?.lotes ?? []).filter((l) => l.status !== "ENVIADO");
   const enviados = (dados.data?.lotes ?? []).filter((l) => l.status === "ENVIADO").slice(0, 10);
   const fmtIso = (v?: string | null) => (v ? new Date(v).toLocaleString("pt-BR") : "");
@@ -1462,6 +1510,17 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
         )}
 
         <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="sm:mr-auto"
+            title="Tira as pré-cargas marcadas do envio ao Fusion (continuam no CISS). Dá pra desfazer."
+            onClick={() => naoAplicavel.mutate({ pre_cargas: escolhidas, nao_aplicavel: true })}
+            disabled={!escolhidas.length || naoAplicavel.isPending}
+          >
+            {naoAplicavel.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Ban className="size-4" />}
+            Não aplicável
+          </Button>
           <Button type="button" variant="outline" onClick={() => preview.mutate()} disabled={!escolhidas.length || preview.isPending}>
             {preview.isPending && <LoaderCircle className="size-4 animate-spin" />}
             Conferir
@@ -1472,6 +1531,41 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
           </Button>
         </DialogFooter>
 
+        {naoAplicaveis.length > 0 && (
+          <div className="flex flex-col gap-1 text-sm">
+            <button
+              type="button"
+              className="w-fit text-left font-medium text-muted-foreground hover:text-foreground"
+              onClick={() => setVerNaoAplicaveis((v) => !v)}
+            >
+              {verNaoAplicaveis ? "▾" : "▸"} Não aplicáveis ({naoAplicaveis.length})
+            </button>
+            {verNaoAplicaveis &&
+              naoAplicaveis.map((p) => (
+                <div key={`${p.id_empresa}|${p.id_precarga}`} className="flex items-center gap-3 rounded-md bg-muted/40 px-3 py-1.5">
+                  <span className="font-mono">{p.id_precarga}</span>
+                  <span className="min-w-0 flex-1 truncate">{p.descricao}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {p.nao_aplicavel_por} · {fmtIso(p.nao_aplicavel_em)}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      naoAplicavel.mutate({
+                        pre_cargas: [{ id_empresa: p.id_empresa, id_precarga: p.id_precarga }],
+                        nao_aplicavel: false,
+                      })
+                    }
+                    disabled={naoAplicavel.isPending}
+                  >
+                    Devolver ao envio
+                  </Button>
+                </div>
+              ))}
+          </div>
+        )}
         {lotesComFalha.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <p className="text-sm font-medium text-destructive-text">Cargas com falha no envio</p>

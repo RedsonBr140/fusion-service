@@ -925,7 +925,9 @@ capturado em `docs/entrega-deposito-precarga.md` e
   **ao vivo do CISS** (`CissClient.get_pre_cargas_sem_carga` por id: ainda
   existe, sem item com `IDPLANILHARETIRADA`, local com integração Fusion) —
   pré-carga pode ser apagada ou alterada no CISSPoder. Saem também as
-  `ENVIADA` na fila. No envio cada escolhida é
+  `ENVIADA` na fila e as marcadas **"Não aplicável"** (gravada aqui mas não
+  vai ao Fusion: `nao_aplicavel_em`/`_por`, só sqlite, nada muda no CISS,
+  dá pra devolver ao envio; continua fora do envio automático solto). No envio cada escolhida é
   reconferida no CISS (`_pre_cargas_para_lote`), e a descrição gravada no
   lote é a do CISS. Pré-carga apagada depois de entrar num lote vira aviso
   bloqueante no reenvio. As escolhidas formam um **lote** (`entrega_deposito_lote`) que vai como
@@ -938,6 +940,27 @@ capturado em `docs/entrega-deposito-precarga.md` e
   **nunca** entra no envio automático solto (`auto_envio` pula
   `pre_cargas_em_lote`, que inclui as ainda sem lote). As rotas do lote não passam por
   `requer_envio_em_carga`: ir como carga é o objetivo deste fluxo.
+
+### Botão "Movimento de Entrega" (só leitura)
+
+Cópia do botão do CISSPoder (`cb_movimentoentrega` →
+`n_regras_logistica.of_imprimirrelatoriologistica`): abre o relatório
+composto `d_historico_nota_logistica_avancada` ("Movimento de Entrega
+Avançado", `gerador_relatorios.pbd`) para a **linha atual** da grade de
+documentos (a última clicada). Seis DataWindows decifrados sem alteração em
+`integrations/sql/movimento_entrega_*.sql`, argumentos `:ra_*` recolocados na
+ordem do `.dwo` e trocados por `CAST(? AS ...)` (`integrations/movimento_entrega.py`).
+**Conferido**: situação e pendentes, com os argumentos de uma execução real
+capturada no package cache, batem caractere por caractere com o que o
+CISSPoder rodou; as seis seções, parametrizadas, devolvem o mesmo que a
+versão literal (pedido e nota). Argumentos: pedido = `IDORCAMENTO`, `'PDV'`,
+caixa 0, data `1900-01-01` (literais do PowerScript; capturas sempre assim);
+nota/cupom = número/série/caixa/data de `NOTAS` pela planilha. Condicional
+recusa (o relatório não tem caminho pra isso; nenhuma pré-carga de
+condicional em 180 dias). `'Não Informado'`/`'Pré-Carga'` são literais do
+SQL e voltam com U+FFFD (base não Unicode) — `corrigir_literais`.
+Personalização via gerador de relatórios (`ll_idrelatoriomovimentoentrega`)
+não é seguida: as capturas mostram o padrão.
 
 ## Discord: dois canais — erros e atividade
 

@@ -1145,6 +1145,34 @@ def entrega_deposito_produtos():
     return jsonify({"produtos": produtos, "outros": outros}), 200
 
 
+@bp.post("/entrega-deposito/movimento-entrega")
+@login_required
+def entrega_deposito_movimento_entrega():
+    """Botão "Movimento de Entrega": o relatório "Movimento de Entrega
+    Avançado" do CISSPoder para o documento da linha atual. Só leitura."""
+    from integrations.movimento_entrega import MovimentoIndisponivel
+
+    client, erro = _ciss_ou_503()
+    if erro:
+        return erro
+    corpo = _corpo()
+    try:
+        relatorio = client.get_movimento_entrega(
+            int(corpo["id_empresa"]),
+            int(corpo["id_planilha"]),
+            int(corpo["id_documento"]),
+            str(corpo.get("serie") or ""),
+            str(corpo.get("tipo_documento") or ""),
+        )
+    except MovimentoIndisponivel as exc:
+        return jsonify({"error": str(exc)}), 400
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"error": "Parâmetros inválidos."}), 400
+    except CissDbError:
+        return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
+    return jsonify(relatorio), 200
+
+
 def _usuario_ciss() -> int | None:
     try:
         return int(g.user.get("ciss_code"))
@@ -1186,7 +1214,27 @@ def entrega_deposito_pre_cargas():
         pre_cargas = ed.listar_pre_cargas_disponiveis(db, client)
     except CissDbError:
         return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
-    return jsonify({"pre_cargas": pre_cargas, "lotes": ed.listar_lotes(db)}), 200
+    return jsonify(
+        {"pre_cargas": pre_cargas, "nao_aplicaveis": ed.listar_nao_aplicaveis(db), "lotes": ed.listar_lotes(db)}
+    ), 200
+
+
+@bp.post("/entrega-deposito/pre-cargas/nao-aplicavel")
+@login_required
+def entrega_deposito_nao_aplicavel():
+    """Marca (`nao_aplicavel: true`, padrão) ou desmarca pré-cargas desta
+    tela como "Não aplicável" — somem do envio ao Fusion. Nada muda no CISS."""
+    corpo = _corpo()
+    try:
+        n = ed.marcar_nao_aplicavel(
+            get_db(),
+            _chaves_da_requisicao(corpo),
+            usuario=g.user.get("username") or "",
+            nao_aplicavel=corpo.get("nao_aplicavel", True) is not False,
+        )
+    except ed.LoteInvalido as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"alteradas": n}), 200
 
 
 def _lote_provisorio(corpo: dict):

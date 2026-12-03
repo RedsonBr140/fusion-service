@@ -295,6 +295,9 @@ CREATE TABLE IF NOT EXISTS entrega_deposito_lote_precarga (
     descricao    TEXT NOT NULL,
     usuario      TEXT,
     criado_em    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- "Não aplicável": gravada aqui, mas não vai ao Fusion (some do envio).
+    nao_aplicavel_em  TEXT,
+    nao_aplicavel_por TEXT,
     PRIMARY KEY (id_empresa, id_precarga)
 );
 CREATE INDEX IF NOT EXISTS idx_entrega_deposito_lote_precarga_lote ON entrega_deposito_lote_precarga (lote_id);

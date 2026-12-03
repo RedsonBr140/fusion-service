@@ -239,7 +239,7 @@ def listar_pre_cargas_disponiveis(
         (linha["id_empresa"], linha["id_precarga"])
         for linha in conn.execute(
             "SELECT id_empresa, id_precarga FROM entrega_deposito_lote_precarga "
-            "WHERE lote_id IS NULL AND criado_em >= ?",
+            "WHERE lote_id IS NULL AND nao_aplicavel_em IS NULL AND criado_em >= ?",
             (limite,),
         )
     } - service.pre_cargas_ja_enviadas(conn)
@@ -261,6 +261,68 @@ def listar_pre_cargas_disponiveis(
         for linha in linhas
         if (linha["IDEMPRESA"], linha["IDPRECARGA"]) in nossas
     ]
+
+
+def listar_nao_aplicaveis(conn: sqlite3.Connection, *, limite: int = 200) -> list[dict]:
+    """Pré-cargas desta tela marcadas "Não aplicável" (não vão ao Fusion),
+    mais recentes primeiro — pra poder desfazer a marcação."""
+    return [
+        {
+            "id_empresa": linha["id_empresa"],
+            "id_precarga": linha["id_precarga"],
+            "descricao": linha["descricao"],
+            "usuario": linha["usuario"],
+            "criado_em": service._sqlite_utc_iso(linha["criado_em"]),
+            "nao_aplicavel_em": service._sqlite_utc_iso(linha["nao_aplicavel_em"]),
+            "nao_aplicavel_por": linha["nao_aplicavel_por"],
+        }
+        for linha in conn.execute(
+            "SELECT * FROM entrega_deposito_lote_precarga WHERE lote_id IS NULL AND nao_aplicavel_em IS NOT NULL "
+            "ORDER BY nao_aplicavel_em DESC, id_precarga DESC LIMIT ?",
+            (int(limite),),
+        )
+    ]
+
+
+def marcar_nao_aplicavel(
+    conn: sqlite3.Connection, chaves: Sequence[tuple[int, int]], *, usuario: str, nao_aplicavel: bool = True
+) -> int:
+    """Tira (ou devolve, com `nao_aplicavel=False`) pré-cargas desta tela do
+    envio ao Fusion. Só mexe no sqlite — a pré-carga continua no CISS — e
+    nunca numa que já está num lote. Continua fora do envio automático
+    solto de qualquer jeito (`pre_cargas_em_lote`)."""
+    if not chaves:
+        raise LoteInvalido("Selecione ao menos uma pré-carga.")
+    chaves = [(int(e), int(p)) for e, p in chaves]
+    with conn:
+        for id_empresa, id_precarga in chaves:
+            linha = conn.execute(
+                "SELECT lote_id FROM entrega_deposito_lote_precarga WHERE id_empresa = ? AND id_precarga = ?",
+                (id_empresa, id_precarga),
+            ).fetchone()
+            if linha is None:
+                raise LoteInvalido(f"Pré-carga {id_precarga} não foi gerada por esta tela.")
+            if linha["lote_id"] is not None:
+                raise LoteInvalido(f"Pré-carga {id_precarga} já está no lote {linha['lote_id']}.")
+        if nao_aplicavel:
+            conn.executemany(
+                "UPDATE entrega_deposito_lote_precarga SET nao_aplicavel_em = CURRENT_TIMESTAMP, "
+                "nao_aplicavel_por = ? WHERE id_empresa = ? AND id_precarga = ?",
+                [(usuario, e, p) for e, p in chaves],
+            )
+        else:
+            conn.executemany(
+                "UPDATE entrega_deposito_lote_precarga SET nao_aplicavel_em = NULL, nao_aplicavel_por = NULL "
+                "WHERE id_empresa = ? AND id_precarga = ?",
+                chaves,
+            )
+    logger.info(
+        "Entrega Depósito: %s %s pré-carga(s) %s",
+        usuario,
+        "marcou como não aplicável" if nao_aplicavel else "devolveu ao envio",
+        [p for _e, p in chaves],
+    )
+    return len(chaves)
 
 
 def _pre_cargas_ja_em_lote(conn: sqlite3.Connection) -> set[tuple[int, int]]:
@@ -285,11 +347,14 @@ def _pre_cargas_para_lote(conn, ciss_client, chaves: Sequence[tuple[int, int]]) 
     em_lote = _pre_cargas_ja_em_lote(conn)
     enviadas = service.pre_cargas_ja_enviadas(conn)
     nossas = pre_cargas_em_lote(conn)  # toda pré-carga gravada por esta tela
+    nao_aplicaveis = {(p["id_empresa"], p["id_precarga"]) for p in listar_nao_aplicaveis(conn)}
     pre_cargas = []
     for chave in chaves:
         id_precarga = chave[1]
         if chave not in nossas:
             raise LoteInvalido(f"Pré-carga {id_precarga} não foi gerada por esta tela.")
+        if chave in nao_aplicaveis:
+            raise LoteInvalido(f"Pré-carga {id_precarga} está marcada como não aplicável.")
         if chave in em_lote:
             raise LoteInvalido(f"Pré-carga {id_precarga} já está em outro lote.")
         if chave in enviadas:
@@ -534,7 +599,9 @@ __all__ = [
     "criar_lote",
     "gerar_pre_carga",
     "listar_lotes",
+    "listar_nao_aplicaveis",
     "listar_pre_cargas_disponiveis",
+    "marcar_nao_aplicavel",
     "lote_provisorio",
     "montar_payload_lote",
     "pre_carga_da_requisicao",

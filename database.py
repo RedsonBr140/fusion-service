@@ -87,8 +87,17 @@ def _migrar_entrega_deposito(conn: sqlite3.Connection) -> None:
     if not _tabela_existe(conn, "entrega_deposito_lote_precarga"):
         return
     info = {row["name"]: row for row in conn.execute("PRAGMA table_info(entrega_deposito_lote_precarga)")}
-    if not info["lote_id"]["notnull"] and "usuario" in info:
-        return
+    if info["lote_id"]["notnull"] or "usuario" not in info:
+        _recriar_lote_precarga(conn)
+    colunas = _colunas(conn, "entrega_deposito_lote_precarga")
+    # "Não aplicável": pré-carga desta tela que não vai ao Fusion.
+    if "nao_aplicavel_em" not in colunas:
+        conn.execute("ALTER TABLE entrega_deposito_lote_precarga ADD COLUMN nao_aplicavel_em TEXT")
+    if "nao_aplicavel_por" not in colunas:
+        conn.execute("ALTER TABLE entrega_deposito_lote_precarga ADD COLUMN nao_aplicavel_por TEXT")
+
+
+def _recriar_lote_precarga(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE entrega_deposito_lote_precarga RENAME TO entrega_deposito_lote_precarga_old")
     conn.execute("DROP INDEX IF EXISTS idx_entrega_deposito_lote_precarga_lote")
     conn.execute(
