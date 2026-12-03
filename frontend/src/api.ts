@@ -487,6 +487,8 @@ export interface PreCargaGerada {
   descricao: string;
   usuario?: string | null;
   criado_em?: string | null;
+  itens?: number | null;
+  documentos?: number | null;
 }
 
 export interface LoteEntregaDeposito {

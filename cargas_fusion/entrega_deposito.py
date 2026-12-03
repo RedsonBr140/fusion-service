@@ -9,8 +9,11 @@ pré-carga no CISS"):
 2. gravar: os "Produtos selecionados" viram **uma** pré-carga (podem vir
    de mais de um documento), gravada no CISS numa transação só
    (`CissEscritaClient.gravar_pre_cargas`), com `IDUSUARIO` = quem está
-   logado nesta ferramenta. Fica registrada aqui, ainda sem lote;
-3. enviar: as pré-cargas escolhidas viram um lote (`entrega_deposito_lote`)
+   logado nesta ferramenta. Fica registrada aqui, ainda sem lote (só pra
+   `auto_envio` não mandá-la solta);
+3. enviar: a lista vem ao vivo do CISS (`listar_pre_cargas_disponiveis`),
+   nunca do sqlite — pré-carga pode ser apagada ou alterada no CISSPoder.
+   As escolhidas, reconferidas no CISS, viram um lote (`entrega_deposito_lote`)
    e vão ao Fusion — `saveEntregaServico` de cada pedido (código
    `{orc}_PC{id_precarga}`, o mesmo de uma pré-carga avulsa) e um
    `saveCarga` único (`PCL_{empresa}_{lote}`) com motorista e veículo
@@ -29,7 +32,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from cargas_fusion import service
@@ -215,60 +218,90 @@ def gerar_pre_carga(
     return {"id_empresa": id_empresa, "id_precarga": id_precarga, "descricao": pre_carga.descricao.strip().upper()}
 
 
-def listar_pre_cargas_sem_lote(conn: sqlite3.Connection) -> list[dict]:
-    """Pré-cargas gravadas por esta tela que ainda não foram juntadas num
-    lote (o que a tela de envio ao Fusion oferece pra agrupar)."""
+DIAS_PRE_CARGAS_DISPONIVEIS = 30
+
+
+def _descricao_ciss(linha: Mapping[str, object]) -> str:
+    return str(linha.get("DESCRPRECARGA") or "").strip()
+
+
+def listar_pre_cargas_disponiveis(
+    conn: sqlite3.Connection, ciss_client, *, dias: int = DIAS_PRE_CARGAS_DISPONIVEIS
+) -> list[dict]:
+    """Pré-cargas que o envio ao Fusion oferece pra juntar num lote — lidas
+    ao vivo do CISS (pré-carga pode ser apagada ou alterada no CISSPoder),
+    nunca do sqlite: as que ainda existem, sem carga formada, de local com
+    integração Fusion, dos últimos `dias`. Tira as que já estão num lote
+    ou já foram enviadas ao Fusion por outro caminho."""
+    desde = datetime.now() - timedelta(days=int(dias))
+    excluidas = _pre_cargas_ja_em_lote(conn) | service.pre_cargas_ja_enviadas(conn)
     return [
         {
-            "id_empresa": linha["id_empresa"],
-            "id_precarga": linha["id_precarga"],
-            "descricao": linha["descricao"],
-            "usuario": linha["usuario"],
-            "criado_em": service._sqlite_utc_iso(linha["criado_em"]),
+            "id_empresa": linha["IDEMPRESA"],
+            "id_precarga": linha["IDPRECARGA"],
+            "descricao": _descricao_ciss(linha),
+            "usuario": linha.get("NOMEUSUARIO") or (str(linha["IDUSUARIO"]) if linha.get("IDUSUARIO") else None),
+            "criado_em": linha.get("DTMOVIMENTO"),
+            "itens": linha.get("QTDITENS"),
+            "documentos": linha.get("QTDDOCUMENTOS"),
         }
-        for linha in conn.execute(
-            "SELECT * FROM entrega_deposito_lote_precarga WHERE lote_id IS NULL ORDER BY id_precarga DESC"
-        )
+        for linha in ciss_client.get_pre_cargas_sem_carga(desde=desde)
+        if (linha["IDEMPRESA"], linha["IDPRECARGA"]) not in excluidas
     ]
 
 
-def _pre_cargas_sem_lote(conn, chaves: Sequence[tuple[int, int]]) -> list[dict]:
-    if not chaves:
-        raise LoteInvalido("Selecione ao menos uma pré-carga.")
-    linhas = []
-    for id_empresa, id_precarga in chaves:
-        linha = conn.execute(
-            "SELECT * FROM entrega_deposito_lote_precarga WHERE id_empresa = ? AND id_precarga = ?",
-            (int(id_empresa), int(id_precarga)),
-        ).fetchone()
-        if linha is None:
-            raise LoteInvalido(f"Pré-carga {id_precarga} não foi gerada por esta tela.")
-        if linha["lote_id"] is not None:
-            raise LoteInvalido(f"Pré-carga {id_precarga} já está no lote {linha['lote_id']}.")
-        linhas.append(linha)
-    if len({linha["id_empresa"] for linha in linhas}) != 1:
-        raise LoteInvalido("Um lote não pode misturar empresas.")
-    return linhas
-
-
-def lote_provisorio(conn: sqlite3.Connection, chaves: Sequence[tuple[int, int]]) -> dict:
-    """O lote como ficaria, sem gravar nada — pra conferir antes de enviar."""
-    linhas = _pre_cargas_sem_lote(conn, chaves)
+def _pre_cargas_ja_em_lote(conn: sqlite3.Connection) -> set[tuple[int, int]]:
     return {
-        "id": 0,
-        "id_empresa": linhas[0]["id_empresa"],
-        "pre_cargas": [
-            {"id_empresa": l["id_empresa"], "id_precarga": l["id_precarga"], "descricao": l["descricao"]}
-            for l in sorted(linhas, key=lambda l: l["id_precarga"])
-        ],
+        (linha["id_empresa"], linha["id_precarga"])
+        for linha in conn.execute(
+            "SELECT id_empresa, id_precarga FROM entrega_deposito_lote_precarga WHERE lote_id IS NOT NULL"
+        )
     }
 
 
+def _pre_cargas_para_lote(conn, ciss_client, chaves: Sequence[tuple[int, int]]) -> list[dict]:
+    """Confere no CISS, na hora, cada pré-carga escolhida: ainda existe,
+    ainda sem carga, mesma empresa — e aqui, que não está em outro lote."""
+    if not chaves:
+        raise LoteInvalido("Selecione ao menos uma pré-carga.")
+    chaves = [(int(e), int(p)) for e, p in chaves]
+    no_ciss = {
+        (linha["IDEMPRESA"], linha["IDPRECARGA"]): linha
+        for linha in ciss_client.get_pre_cargas_sem_carga(ids=[p for _e, p in chaves])
+    }
+    em_lote = _pre_cargas_ja_em_lote(conn)
+    enviadas = service.pre_cargas_ja_enviadas(conn)
+    pre_cargas = []
+    for chave in chaves:
+        id_precarga = chave[1]
+        if chave in em_lote:
+            raise LoteInvalido(f"Pré-carga {id_precarga} já está em outro lote.")
+        if chave in enviadas:
+            raise LoteInvalido(f"Pré-carga {id_precarga} já foi enviada ao Fusion.")
+        linha = no_ciss.get(chave)
+        if linha is None:
+            raise LoteInvalido(
+                f"Pré-carga {id_precarga} não existe mais no CISS, já virou carga ou não é de "
+                "local com integração Fusion. Atualize a lista."
+            )
+        pre_cargas.append({"id_empresa": chave[0], "id_precarga": id_precarga, "descricao": _descricao_ciss(linha)})
+    if len({p["id_empresa"] for p in pre_cargas}) != 1:
+        raise LoteInvalido("Um lote não pode misturar empresas.")
+    return sorted(pre_cargas, key=lambda p: p["id_precarga"])
+
+
+def lote_provisorio(conn: sqlite3.Connection, ciss_client, chaves: Sequence[tuple[int, int]]) -> dict:
+    """O lote como ficaria, sem gravar nada — pra conferir antes de enviar."""
+    pre_cargas = _pre_cargas_para_lote(conn, ciss_client, chaves)
+    return {"id": 0, "id_empresa": pre_cargas[0]["id_empresa"], "pre_cargas": pre_cargas}
+
+
 def criar_lote(
-    conn: sqlite3.Connection, chaves: Sequence[tuple[int, int]], *, usuario: str, id_usuario_ciss: int
+    conn: sqlite3.Connection, provisorio: Mapping[str, object], *, usuario: str, id_usuario_ciss: int
 ) -> dict:
-    linhas = _pre_cargas_sem_lote(conn, chaves)
-    id_empresa = linhas[0]["id_empresa"]
+    """Grava o lote de um `lote_provisorio` recém-conferido. A pré-carga
+    feita no próprio CISSPoder não tem linha aqui ainda — ganha agora."""
+    id_empresa = int(provisorio["id_empresa"])
     with conn:
         lote_id = conn.execute(
             "INSERT INTO entrega_deposito_lote (id_empresa, usuario, id_usuario_ciss) VALUES (?, ?, ?)",
@@ -277,10 +310,19 @@ def criar_lote(
         conn.execute(
             "UPDATE entrega_deposito_lote SET codigo_erp = ? WHERE id = ?", (codigo_lote(id_empresa, lote_id), lote_id)
         )
-        conn.executemany(
-            "UPDATE entrega_deposito_lote_precarga SET lote_id = ? WHERE id_empresa = ? AND id_precarga = ?",
-            [(lote_id, l["id_empresa"], l["id_precarga"]) for l in linhas],
-        )
+        for p in provisorio["pre_cargas"]:
+            conn.execute(
+                "INSERT INTO entrega_deposito_lote_precarga (lote_id, id_empresa, id_precarga, descricao) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT (id_empresa, id_precarga) DO UPDATE SET "
+                "lote_id = excluded.lote_id, descricao = excluded.descricao "
+                "WHERE entrega_deposito_lote_precarga.lote_id IS NULL",
+                (lote_id, p["id_empresa"], p["id_precarga"], p["descricao"]),
+            )
+            if conn.execute(
+                "SELECT lote_id FROM entrega_deposito_lote_precarga WHERE id_empresa = ? AND id_precarga = ?",
+                (p["id_empresa"], p["id_precarga"]),
+            ).fetchone()["lote_id"] != lote_id:
+                raise LoteInvalido(f"Pré-carga {p['id_precarga']} já está em outro lote.")
     return buscar_lote(conn, lote_id)
 
 
@@ -313,6 +355,12 @@ def montar_payload_lote(
     for pc in lote["pre_cargas"]:
         id_precarga = int(pc["id_precarga"])
         itens = ciss_client.get_itens_pre_carga(id_precarga)
+        if not itens:
+            # Apagada no CISSPoder depois de entrar no lote (reenvio).
+            texto = f"Pré-carga {id_precarga}: não existe mais no CISS (ou ficou sem itens)."
+            avisos.append(texto)
+            avisos_bloqueantes.append(texto)
+            continue
         ids_clifor = {i.get("IDCLIFORENTREGA") or i.get("IDCLIFOR") for i in itens}
         ids_clifor.discard(None)
         for idc in ids_clifor:
@@ -471,7 +519,7 @@ __all__ = [
     "criar_lote",
     "gerar_pre_carga",
     "listar_lotes",
-    "listar_pre_cargas_sem_lote",
+    "listar_pre_cargas_disponiveis",
     "lote_provisorio",
     "montar_payload_lote",
     "pre_carga_da_requisicao",

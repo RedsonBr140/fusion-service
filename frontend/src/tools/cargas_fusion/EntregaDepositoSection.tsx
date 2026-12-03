@@ -552,7 +552,6 @@ export function EntregaDepositoSection() {
   const queryClient = useQueryClient();
   const empresas = useQuery({ queryKey: ["empresas"], queryFn: getEmpresasCargasFusion });
   const cadastros = useQuery({ queryKey: ["entrega-deposito-cadastros"], queryFn: getCadastrosEntregaDeposito });
-  const pendentes = useQuery({ queryKey: ["entrega-deposito-pre-cargas"], queryFn: getPreCargasEntregaDeposito });
 
   const [filtros, setFiltros] = useState(filtrosIniciais);
   const set = <K extends keyof typeof filtros>(k: K, v: (typeof filtros)[K]) => setFiltros((f) => ({ ...f, [k]: v }));
@@ -795,7 +794,6 @@ export function EntregaDepositoSection() {
     [cadastros.data],
   );
   const docsSelSet = useMemo(() => new Set(docsSel), [docsSel]);
-  const qtdPendentes = pendentes.data?.pre_cargas.length ?? 0;
   const pesoSelecionado = documentos
     .filter((d) => docsSelSet.has(chaveDoc(d)))
     .reduce((s, d) => s + num(d.PESORETIRAR), 0);
@@ -921,9 +919,6 @@ export function EntregaDepositoSection() {
           <Button type="button" variant="outline" onClick={() => setEnviarAberto(true)}>
             <Send className="size-4" />
             Enviar ao Fusion
-            {qtdPendentes > 0 && (
-              <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{qtdPendentes}</span>
-            )}
           </Button>
           <Button type="button" onClick={gravar} disabled={gravacao.isPending} title="Gravar (Ctrl+S)">
             {gravacao.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Save className="size-4" />}
@@ -1329,13 +1324,25 @@ function DescricaoPreCarga({
 
 function EnvioFusion({ onFechar }: { onFechar: () => void }) {
   const queryClient = useQueryClient();
-  const dados = useQuery({ queryKey: ["entrega-deposito-pre-cargas"], queryFn: getPreCargasEntregaDeposito });
+  // Sempre do CISS, na hora: pré-carga pode ter sido apagada ou alterada lá.
+  const dados = useQuery({
+    queryKey: ["entrega-deposito-pre-cargas"],
+    queryFn: getPreCargasEntregaDeposito,
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
   const [marcadas, setMarcadas] = useState<string[]>([]);
   const [motorista, setMotorista] = useState<MotoristaFusion | null>(null);
   const [veiculo, setVeiculo] = useState<VeiculoFusion | null>(null);
   const [dtSaida, setDtSaida] = useState("");
   const [aviso, setAviso] = useState<Aviso>(null);
   const pendentes = dados.data?.pre_cargas ?? [];
+  // Marcada que sumiu do CISS numa atualização deixa de contar.
+  useEffect(() => {
+    if (!dados.data) return;
+    const existentes = new Set(dados.data.pre_cargas.map((p) => `${p.id_empresa}|${p.id_precarga}`));
+    setMarcadas((m) => (m.every((k) => existentes.has(k)) ? m : m.filter((k) => existentes.has(k))));
+  }, [dados.data]);
   const escolhidas = pendentes
     .filter((p) => marcadas.includes(`${p.id_empresa}|${p.id_precarga}`))
     .map((p) => ({ id_empresa: p.id_empresa, id_precarga: p.id_precarga }));
@@ -1403,9 +1410,11 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
             },
             { titulo: "Pré-Carga", chave: "id", largura: 90, alinhar: "right", valor: (p) => p.id_precarga },
             { titulo: "Empresa", chave: "emp", largura: 70, alinhar: "right", valor: (p) => p.id_empresa },
-            { titulo: "Descrição", chave: "desc", largura: 260, valor: (p) => p.descricao },
-            { titulo: "Usuário", chave: "usu", largura: 130, valor: (p) => p.usuario ?? "" },
-            { titulo: "Gravada em", chave: "em", largura: 150, alinhar: "center", valor: (p) => fmtIso(p.criado_em) },
+            { titulo: "Descrição", chave: "desc", largura: 220, valor: (p) => p.descricao },
+            { titulo: "Docs.", chave: "docs", largura: 55, alinhar: "right", valor: (p) => p.documentos ?? "" },
+            { titulo: "Itens", chave: "itens", largura: 55, alinhar: "right", valor: (p) => p.itens ?? "" },
+            { titulo: "Usuário", chave: "usu", largura: 120, valor: (p) => p.usuario ?? "" },
+            { titulo: "Data", chave: "em", largura: 150, alinhar: "center", valor: (p) => fmtIso(p.criado_em) },
           ]}
           linhas={pendentes}
           chave={(p) => `${p.id_empresa}|${p.id_precarga}`}
@@ -1415,8 +1424,21 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
             setMarcadas((m) => (m.includes(k) ? m.filter((x) => x !== k) : [...m, k]));
           }}
           altura="h-48"
-          vazia="Nenhuma pré-carga pendente de envio."
+          vazia={
+            dados.isFetching
+              ? "Buscando pré-cargas no CISS…"
+              : dados.isError
+                ? erroTexto(dados.error)
+                : "Nenhuma pré-carga sem carga nos últimos 30 dias."
+          }
         />
+        <div className="-mt-2 flex items-center justify-between text-xs text-muted-foreground">
+          <span>Pré-cargas do CISS ainda sem carga, dos últimos 30 dias.</span>
+          <Button type="button" variant="ghost" size="sm" onClick={atualizar} disabled={dados.isFetching}>
+            {dados.isFetching ? <LoaderCircle className="size-4 animate-spin" /> : null}
+            Atualizar
+          </Button>
+        </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
           <MotoristaPickerFusion id="ed-envio-mot" sugestao={null} escolhido={motorista} onEscolher={setMotorista} />

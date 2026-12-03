@@ -1176,8 +1176,29 @@ def entrega_deposito_gravar():
 @bp.get("/entrega-deposito/pre-cargas")
 @login_required
 def entrega_deposito_pre_cargas():
+    """Pré-cargas lidas ao vivo do CISS (podem ter sido apagadas ou
+    alteradas no CISSPoder) + os lotes já criados aqui."""
     db = get_db()
-    return jsonify({"pre_cargas": ed.listar_pre_cargas_sem_lote(db), "lotes": ed.listar_lotes(db)}), 200
+    client, erro = _ciss_ou_503()
+    if erro:
+        return erro
+    try:
+        pre_cargas = ed.listar_pre_cargas_disponiveis(db, client)
+    except CissDbError:
+        return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
+    return jsonify({"pre_cargas": pre_cargas, "lotes": ed.listar_lotes(db)}), 200
+
+
+def _lote_provisorio(corpo: dict):
+    client, erro = _ciss_ou_503()
+    if erro:
+        return None, erro
+    try:
+        return ed.lote_provisorio(get_db(), client, _chaves_da_requisicao(corpo)), None
+    except ed.LoteInvalido as exc:
+        return None, (jsonify({"error": str(exc)}), 400)
+    except CissDbError:
+        return None, (jsonify({"error": MSG_CISS_INDISPONIVEL}), 503)
 
 
 def _chaves_da_requisicao(corpo: dict) -> list[tuple[int, int]]:
@@ -1212,10 +1233,9 @@ def _montar_envio(lote: dict, corpo: dict):
 @login_required
 def entrega_deposito_envio_preview():
     corpo = _corpo()
-    try:
-        lote = ed.lote_provisorio(get_db(), _chaves_da_requisicao(corpo))
-    except ed.LoteInvalido as exc:
-        return jsonify({"error": str(exc)}), 400
+    lote, erro = _lote_provisorio(corpo)
+    if erro:
+        return erro
     montado, erro = _montar_envio(lote, corpo)
     if erro:
         return erro
@@ -1258,17 +1278,18 @@ def entrega_deposito_envio():
     id_usuario_ciss = _usuario_ciss()
     if id_usuario_ciss is None:
         return jsonify({"error": "Usuário logado sem código do CISS válido."}), 400
-    try:
-        chaves = _chaves_da_requisicao(corpo)
-        provisorio = ed.lote_provisorio(db, chaves)
-    except ed.LoteInvalido as exc:
-        return jsonify({"error": str(exc)}), 400
+    provisorio, erro = _lote_provisorio(corpo)
+    if erro:
+        return erro
     montado, erro = _montar_envio(provisorio, corpo)
     if erro:
         return erro
     if montado[5]:
         return jsonify({"status": "pendente", "motivo": "; ".join(montado[5]), "avisos": montado[4]}), 200
-    lote = ed.criar_lote(db, chaves, usuario=g.user.get("username") or "", id_usuario_ciss=id_usuario_ciss)
+    try:
+        lote = ed.criar_lote(db, provisorio, usuario=g.user.get("username") or "", id_usuario_ciss=id_usuario_ciss)
+    except ed.LoteInvalido as exc:
+        return jsonify({"error": str(exc)}), 400
     return _enviar(lote, corpo, forcar=False)
 
 

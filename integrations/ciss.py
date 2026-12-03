@@ -671,6 +671,49 @@ class CissClient:
             (id_empresa, id_precarga),
         )
 
+    def get_pre_cargas_sem_carga(
+        self,
+        *,
+        desde: datetime | None = None,
+        ids: Sequence[int] | None = None,
+        apenas_fusion: bool = True,
+        limite: int = 500,
+    ) -> list[dict[str, object]]:
+        """Pré-cargas que ainda existem e ainda não viraram carga (nenhum
+        item com `IDPLANILHARETIRADA`) — o que a Entrega Depósito oferece pra
+        enviar ao Fusion. Lido ao vivo: pré-carga pode ser apagada ou
+        alterada no CISSPoder a qualquer momento. `ids` restringe às
+        pré-cargas pedidas (conferência no envio); sem `ids`, `desde` corta
+        por `DTMOVIMENTO`."""
+        filtros = []
+        params: list[object] = []
+        if ids is not None:
+            ids = [int(i) for i in ids]
+            if not ids:
+                return []
+            filtros.append(f"AND PC.IDPRECARGA IN ({', '.join('?' * len(ids))}) ")
+            params += ids
+        elif desde is not None:
+            filtros.append("AND PC.DTMOVIMENTO >= ? ")
+            params.append(desde)
+        params.append(int(limite))
+        return self._fetch_all(
+            f"SELECT {self._COLUNAS_PRE_CARGA}, U.NOMEUSUARIO, "
+            "(SELECT COUNT(*) FROM PRE_CARGA_PROD P WHERE P.IDPRECARGA = PC.IDPRECARGA) AS QTDITENS, "
+            "(SELECT COUNT(DISTINCT P.IDEMPRESAVENDA * 1000000000 + P.IDPLANILHAVENDA) "
+            "FROM PRE_CARGA_PROD P WHERE P.IDPRECARGA = PC.IDPRECARGA) AS QTDDOCUMENTOS "
+            "FROM PRE_CARGA PC "
+            "LEFT JOIN USUARIO U ON U.IDUSUARIO = PC.IDUSUARIO "
+            "WHERE EXISTS (SELECT 1 FROM PRE_CARGA_PROD P WHERE P.IDPRECARGA = PC.IDPRECARGA) "
+            "AND NOT EXISTS (SELECT 1 FROM PRE_CARGA_PROD P WHERE P.IDPRECARGA = PC.IDPRECARGA "
+            "AND P.IDPLANILHARETIRADA IS NOT NULL) "
+            f"{''.join(filtros)}"
+            f"{self._FILTRO_FUSION_PRE_CARGA if apenas_fusion else ''}"
+            "ORDER BY PC.IDPRECARGA DESC "
+            "FETCH FIRST ? ROWS ONLY",
+            tuple(params),
+        )
+
     def get_itens_pre_carga(self, id_precarga: int) -> list[dict[str, object]]:
         """Os itens da pré-carga, no mesmo formato de `get_itens_carga` —
         sem carga formada ainda, pedido/cliente/valor/peso são lidos direto

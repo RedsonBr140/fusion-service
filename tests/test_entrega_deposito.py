@@ -246,7 +246,25 @@ def conn(tmp_path):
 
 
 class _CissFalso:
+    """`abertas`: pré-cargas que o CISS diz existir sem carga formada."""
+
+    def __init__(self, abertas=((1, 500, "A"), (1, 501, "B"))):
+        self.abertas = list(abertas)
+        self.apagadas: set[int] = set()
+
+    def get_pre_cargas_sem_carga(self, *, desde=None, ids=None, apenas_fusion=True, limite=500):
+        linhas = [
+            {"IDEMPRESA": e, "IDPRECARGA": p, "DESCRPRECARGA": d, "IDUSUARIO": 9, "NOMEUSUARIO": "FULANO",
+             "DTMOVIMENTO": "2026-12-03T10:00:00-03:00", "QTDITENS": 1, "QTDDOCUMENTOS": 1}
+            for e, p, d in self.abertas
+        ]
+        if ids is not None:
+            linhas = [l for l in linhas if l["IDPRECARGA"] in ids]
+        return sorted(linhas, key=lambda l: -l["IDPRECARGA"])
+
     def get_itens_pre_carga(self, id_precarga):
+        if id_precarga in self.apagadas:
+            return []
         return [
             {"IDPLANILHADOCORI": id_precarga * 10, "IDORCAMENTO": id_precarga + 1, "IDCLIFOR": 7,
              "QTDPRODUTO": "1", "IDSUBPRODUTO": 3, "VALTOTLIQUIDO": "10", "DESCRCOMPRODUTO": "X"}
@@ -295,33 +313,65 @@ MOT, VEI = {"codigo_erp": "9", "nome": "M"}, {"codigo_erp": "4", "placa": "ABC12
 
 def test_gravar_registra_pre_carga_sem_lote_e_tira_do_envio_automatico(conn):
     _gerar(conn)
-    assert [p["id_precarga"] for p in ed.listar_pre_cargas_sem_lote(conn)] == [501, 500]
     assert ed.pre_cargas_em_lote(conn) == {(1, 500), (1, 501)}
 
 
+def test_lista_vem_do_ciss_nao_do_sqlite(conn):
+    """Gravada aqui mas apagada no CISSPoder some; feita no CISSPoder
+    aparece, com a descrição de lá."""
+    _gerar(conn)  # 500 e 501 registradas aqui
+    ciss = _CissFalso([(1, 501, "ALTERADA NO CISS"), (1, 777, "FEITA NO CISSPODER")])
+    lista = ed.listar_pre_cargas_disponiveis(conn, ciss)
+    assert [(p["id_precarga"], p["descricao"]) for p in lista] == [(777, "FEITA NO CISSPODER"), (501, "ALTERADA NO CISS")]
+    with pytest.raises(ed.LoteInvalido, match="não existe mais no CISS"):
+        ed.lote_provisorio(conn, ciss, [(1, 500)])
+
+
 def test_lote_vira_uma_carga_com_pedidos_pc_de_cada_pre_carga(conn):
-    _gerar(conn)
-    lote = ed.criar_lote(conn, [(1, 500), (1, 501)], usuario="usuario", id_usuario_ciss=999)
+    ciss = _CissFalso()
+    lote = ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [(1, 501), (1, 500)]), usuario="usuario", id_usuario_ciss=999)
     assert lote["codigo_erp"] == f"PCL_1_{lote['id']}"
-    assert ed.listar_pre_cargas_sem_lote(conn) == []
-    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, MOT, VEI)
+    assert [p["descricao"] for p in lote["pre_cargas"]] == ["A", "B"]
+    assert ed.listar_pre_cargas_disponiveis(conn, ciss) == []
+    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(ciss, lote, MOT, VEI)
     assert not bloq
     assert [s["pedido_erp"] for s in servico] == ["501_PC500", "502_PC501"]
     assert [e["seq_entrega"] for e in carga["cargas"][0]["entregas_carga"]] == ["1", "2"]
     assert carga["cargas"][0]["codigo_erp"] == lote["codigo_erp"]
     assert carga["cargas"][0]["codmotorista"] == "9"
-    with pytest.raises(ed.LoteInvalido, match="já está no lote"):
-        ed.criar_lote(conn, [(1, 500)], usuario="usuario", id_usuario_ciss=999)
+    with pytest.raises(ed.LoteInvalido, match="já está em outro lote"):
+        ed.lote_provisorio(conn, ciss, [(1, 500)])
+    # Apagada no CISS depois de entrar no lote: o reenvio bloqueia.
+    ciss.apagadas.add(500)
+    *_, bloq, _ = ed.montar_payload_lote(ciss, lote, MOT, VEI)
+    assert any("500" in a and "não existe mais" in a for a in bloq)
+
+
+def test_criar_lote_nao_rouba_pre_carga_de_outro_lote(conn):
+    ciss = _CissFalso()
+    provisorio = ed.lote_provisorio(conn, ciss, [(1, 500)])
+    ed.criar_lote(conn, provisorio, usuario="usuario", id_usuario_ciss=999)
+    with pytest.raises(ed.LoteInvalido, match="já está em outro lote"):
+        ed.criar_lote(conn, provisorio, usuario="usuario", id_usuario_ciss=999)
+    assert conn.execute("SELECT COUNT(*) FROM entrega_deposito_lote").fetchone()[0] == 1
+
+
+def test_empresas_misturadas_e_lista_vazia(conn):
+    ciss = _CissFalso([(1, 500, "A"), (2, 501, "B")])
+    with pytest.raises(ed.LoteInvalido, match="misturar"):
+        ed.lote_provisorio(conn, ciss, [(1, 500), (2, 501)])
+    with pytest.raises(ed.LoteInvalido, match="ao menos"):
+        ed.lote_provisorio(conn, ciss, [])
 
 
 def test_sem_motorista_bloqueia_e_envio_marca_fila(conn):
-    _gerar(conn)
-    provisorio = ed.lote_provisorio(conn, [(1, 500), (1, 501)])
-    *_, bloq, _ = ed.montar_payload_lote(_CissFalso(), provisorio, None, None)
+    ciss = _CissFalso()
+    provisorio = ed.lote_provisorio(conn, ciss, [(1, 500), (1, 501)])
+    *_, bloq, _ = ed.montar_payload_lote(ciss, provisorio, None, None)
     assert any("motorista" in a for a in bloq)
 
-    lote = ed.criar_lote(conn, [(1, 500), (1, 501)], usuario="usuario", id_usuario_ciss=999)
-    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(_CissFalso(), lote, MOT, VEI)
+    lote = ed.criar_lote(conn, provisorio, usuario="usuario", id_usuario_ciss=999)
+    carga, servico, avisos, bloq, clientes = ed.montar_payload_lote(ciss, lote, MOT, VEI)
     fusion = _FusionFalso()
     saida = ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=MOT, veiculo=VEI,
                            clientes_por_idclifor={})
