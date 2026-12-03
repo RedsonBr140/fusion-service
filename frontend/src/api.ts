@@ -546,6 +546,7 @@ export function getCadastrosEntregaDeposito(): Promise<{
   locais: LinhaCiss[];
   regioes: LinhaCiss[];
   canais_venda: LinhaCiss[];
+  perfis_frete: LinhaCiss[];
 }> {
   return request("/api/entrega-deposito/cadastros");
 }

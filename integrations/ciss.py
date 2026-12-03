@@ -586,6 +586,10 @@ class CissClient:
     def get_regioes(self) -> list[dict[str, object]]:
         return self._fetch_all("SELECT IDREGIAO, DESCRREGIAO FROM TABELA_REGIAO ORDER BY IDREGIAO")
 
+    def get_perfis_frete(self) -> list[dict[str, object]]:
+        """"Perfil do Frete" da grade de documentos (dddw `d_ddd_perfil_frete`)."""
+        return self._fetch_all("SELECT IDPERFIL, DESCRICAO FROM PERFIL_FRETE ORDER BY IDPERFIL")
+
     def get_canais_venda(self) -> list[dict[str, object]]:
         """"Canal de Venda" da tela = `TIPO_MOVIMENTO_VENDA` (dropdown
         `d_drop_down_tipomov`), filtra `ORCAMENTO.TIPOMOVIMENTO`."""

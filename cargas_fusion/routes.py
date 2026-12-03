@@ -1084,6 +1084,7 @@ def entrega_deposito_cadastros():
                 "locais": client.get_locais_retirada_entrega_deposito(),
                 "regioes": client.get_regioes(),
                 "canais_venda": client.get_canais_venda(),
+                "perfis_frete": client.get_perfis_frete(),
             }
         ), 200
     except CissDbError:
