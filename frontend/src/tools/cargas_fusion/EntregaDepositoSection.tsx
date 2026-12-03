@@ -590,7 +590,6 @@ export function EntregaDepositoSection() {
 
   const [docsSel, setDocsSel] = useState<string[]>([]);
   const [produtosPorDoc, setProdutosPorDoc] = useState<Record<string, { produtos: LinhaCiss[]; outros: LinhaCiss[] }>>({});
-  const [carregandoProdutos, setCarregandoProdutos] = useState(false);
   const [esquerda, setEsquerda] = useState<Record<string, ItemProduto>>({});
   const [direita, setDireita] = useState<ItemProduto[]>([]);
   const [abaProdutos, setAbaProdutos] = useState<"liberados" | "outros">("liberados");
@@ -604,6 +603,8 @@ export function EntregaDepositoSection() {
     setAviso(null);
     setDocsSel([]);
     setProdutosPorDoc({});
+    emCarga.current.clear();
+    geracao.current += 1;
     setEsquerda({});
     pesquisa.mutate(f);
   }
@@ -612,18 +613,30 @@ export function EntregaDepositoSection() {
     pesquisa.reset();
     setDocsSel([]);
     setProdutosPorDoc({});
+    emCarga.current.clear();
+    geracao.current += 1;
     setEsquerda({});
     setDireita([]);
   }
 
+  // Documentos já pedidos ao servidor (carregados ou a caminho): clique
+  // rápido não dispara a mesma busca duas vezes, e resposta que chega depois
+  // de outro clique não apaga nada — a grade só filtra pelo selecionado.
+  const emCarga = useRef(new Set<string>());
+
+  // Sobe a cada nova pesquisa/gravação: resposta de antes disso é descartada.
+  const geracao = useRef(0);
+
   const carregarDoc = useCallback(async (doc: Documento) => {
     const k = chaveDoc(doc);
+    const minha = geracao.current;
     const r = await getProdutosEntregaDeposito({
       id_empresa_estoque: num(doc.IDEMPRESABAIXAEST),
       id_planilha: num(doc.IDPLANILHA),
       tipo_documento: txt(doc.TIPODOCUMENTO),
       locais_retirada: locaisDaPesquisa.current,
     });
+    if (minha !== geracao.current) return;
     setProdutosPorDoc((m) => ({ ...m, [k]: r }));
     setEsquerda((e) => {
       const novo = { ...e };
@@ -635,26 +648,20 @@ export function EntregaDepositoSection() {
     });
   }, []);
 
-  async function clicarDoc(doc: Documento) {
+  function clicarDoc(doc: Documento) {
     const k = chaveDoc(doc);
-    const nova = filtros.multipla ? (docsSel.includes(k) ? docsSel.filter((x) => x !== k) : [...docsSel, k]) : [k];
-    setDocsSel(nova);
-    if (!filtros.multipla) {
-      // Sem múltipla seleção a grade de produtos mostra só o documento atual.
-      setEsquerda((e) => Object.fromEntries(Object.entries(e).filter(([, it]) => chaveDoc(it.doc) === k)));
-    }
-    if (nova.includes(k) && !produtosPorDoc[k]) {
-      setCarregandoProdutos(true);
-      try {
-        await carregarDoc(doc);
-      } catch (e) {
-        erro(erroTexto(e));
-      } finally {
-        setCarregandoProdutos(false);
-      }
-    }
+    setDocsSel((atual) =>
+      filtros.multipla ? (atual.includes(k) ? atual.filter((x) => x !== k) : [...atual, k]) : [k],
+    );
+    if (emCarga.current.has(k)) return;
+    emCarga.current.add(k);
+    carregarDoc(doc).catch((e) => {
+      emCarga.current.delete(k);
+      erro(erroTexto(e));
+    });
   }
 
+  const carregandoProdutos = docsSel.some((k) => !produtosPorDoc[k]);
   const naDireita = useMemo(() => new Set(direita.map((d) => d.chave)), [direita]);
   const liberados = useMemo(
     () => Object.values(esquerda).filter((it) => docsSel.includes(chaveDoc(it.doc)) && !naDireita.has(it.chave)),
@@ -758,6 +765,8 @@ export function EntregaDepositoSection() {
       if (pesquisa.variables) {
         setDocsSel([]);
         setProdutosPorDoc({});
+        emCarga.current.clear();
+    geracao.current += 1;
         setEsquerda({});
         pesquisa.mutate(pesquisa.variables);
       }
@@ -1037,7 +1046,7 @@ export function EntregaDepositoSection() {
         linhas={documentos}
         chave={chaveDoc}
         selecionadas={docsSelSet}
-        onClicar={(d) => void clicarDoc(d)}
+        onClicar={clicarDoc}
         corLinha={(d) => (txt(d.FLAGATRASADO) === "T" ? "text-destructive-text" : undefined)}
         altura="h-80"
         vazia={pesquisa.isPending ? "Carregando os documentos, aguarde..." : "Nenhum documento. Informe os filtros e clique em Ok."}
