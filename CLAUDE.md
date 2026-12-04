@@ -940,6 +940,37 @@ capturado em `docs/entrega-deposito-precarga.md` e
   **nunca** entra no envio automático solto (`auto_envio` pula
   `pre_cargas_em_lote`, que inclui as ainda sem lote). As rotas do lote não passam por
   `requer_envio_em_carga`: ir como carga é o objetivo deste fluxo.
+- **"Mostrar Pré-cargas e Cargas"** (checkbox nos filtros, e repetido no
+  diálogo de envio; decisão do usuário, 2026-12-04): o envio lista também
+  cargas já formadas no CISS (últimos 7 dias, mesmo recorte de
+  `GET /api/cargas`, fora de qualquer lote — `listar_cargas_disponiveis`),
+  e elas entram no **mesmo** `saveCarga` `PCL_...` das pré-cargas
+  (`entrega_deposito_lote_carga`). Pedidos da carga usam o código da carga
+  avulsa (`{orc}_{id_planilha}`, via `montar_payload_carga`); pedido que já
+  foi como pré-carga — enviada, ou deste mesmo lote — fica de fora. Uma
+  empresa por lote, valendo pras duas. No sucesso a carga fica `ENVIADA`
+  em `cargas_fusion_fila` com `integrada_manualmente=1`: no Fusion ela não
+  existe com o próprio código, então o "Cancelar no Fusion" da carga
+  avulsa não se aplica (cancelar seria o `PCL_...`). Lote com falha não
+  trava o envio avulso da mesma carga na outra tela — reenviar o lote
+  depois bloqueia ("já foi enviada por outro caminho").
+- **Roteirização automática depois do envio do lote** (decisão do usuário,
+  2026-12-04): só carga roteirizada aparece no app do motorista. Logo depois
+  do `saveCarga` do lote dar certo, `roteirizar_lote` chama
+  `atualizaSeqRomaneio(id_romaneio)` com o `t10_id` que vem no sucesso do
+  `saveCarga` (`"0,<t10_id>"`, `romaneio_do_save_carga`). O servidor do
+  Fusion roteiriza sozinho, como "Roteirizar" → "Gravar" da tela 3.1: marca
+  `t10_sn_planejada = S` e calcula km, tempo e previsões. A ordem das
+  entregas é a que o Fusion escolhe. Testado em produção com o romaneio de
+  teste 843151, ver `docs/fusion-roteirizar.md`. A doc promete `"OK -
+  Romaneio em resequenciamento"`, mas a resposta real é o payload de uma
+  pendência `T10_ROMANEIO_ROTEIRIZADO` (formato do `getIntErp`). Ela
+  provavelmente entra também na fila do `getIntErp`, e o rastreio grava o
+  romaneio em `CARGAS_FUSION_TRACK`, o que é esperado. Falha na
+  roteirização **não** refalha o envio: o lote fica `ENVIADO` com
+  `roteirizacao_erro`, e a tela tem "Roteirizar" (`POST
+  /api/entrega-deposito/lotes/<id>/roteirizar`). Só o lote da Entrega
+  Depósito roteiriza sozinho; carga avulsa e pré-carga continuam sem isso.
 
 ### Botão "Movimento de Entrega" (só leitura)
 

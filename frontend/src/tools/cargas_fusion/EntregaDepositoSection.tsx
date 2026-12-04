@@ -15,6 +15,9 @@
  * - Gravar (botão ou Ctrl+S) pede a descrição (w_descricao_pre_carga) e
  *   grava UMA pré-carga com os "Produtos selecionados".
  * Depois, "Enviar ao Fusion" junta pré-cargas gravadas aqui numa carga só.
+ * Com "Mostrar Pré-cargas e Cargas" (filtro desta ferramenta, não existe no
+ * CISSPoder), o envio lista também as cargas já formadas no CISS, e os
+ * pedidos delas vão na mesma carga do Fusion.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -49,9 +52,13 @@ import {
   pesquisarEntregaDeposito,
   previewEnvioEntregaDeposito,
   reenviarLoteEntregaDeposito,
+  roteirizarLoteEntregaDeposito,
   type FiltrosEntregaDeposito,
+  type CargaEntregaDeposito,
   type LinhaCiss,
   type LoteEntregaDeposito,
+  type PreCargaGerada,
+  type ResultadoEnvioEntregaDeposito,
 } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -366,7 +373,7 @@ const chaveProd = (p: LinhaCiss) =>
 
 const CHAVE_FILTROS = "entrega-deposito-filtros";
 
-function filtrosIniciais(): FiltrosEntregaDeposito & { multipla: boolean } {
+function filtrosIniciais(): FiltrosEntregaDeposito & { multipla: boolean; pre_cargas_e_cargas: boolean } {
   const ano = new Date().getFullYear();
   const padrao = {
     empresas_estoque: [] as number[],
@@ -390,6 +397,7 @@ function filtrosIniciais(): FiltrosEntregaDeposito & { multipla: boolean } {
     cep_final: "",
     listas_presente: "",
     multipla: false,
+    pre_cargas_e_cargas: false,
   };
   try {
     // Como o n_historico_filtros_usuario do CISSPoder: a tela volta com os
@@ -604,7 +612,7 @@ export function EntregaDepositoSection() {
   const locaisDaPesquisa = useRef<number[]>([]);
 
   function ok() {
-    const { multipla: _m, ...f } = filtros;
+    const { multipla: _m, pre_cargas_e_cargas: _pc, ...f } = filtros;
     locaisDaPesquisa.current = f.locais_retirada;
     setAviso(null);
     setDocsSel([]);
@@ -1027,6 +1035,18 @@ export function EntregaDepositoSection() {
                 />
                 Múltipla Seleção
               </label>
+              <label
+                className="ml-2 flex items-center gap-2 text-sm"
+                title="No Enviar ao Fusion, lista também as cargas já formadas no CISS — pré-cargas e pedidos dessas cargas vão juntos numa carga só."
+              >
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={filtros.pre_cargas_e_cargas}
+                  onChange={(e) => set("pre_cargas_e_cargas", e.target.checked)}
+                />
+                Mostrar Pré-cargas e Cargas
+              </label>
               <span className="flex-1" />
               <Button type="button" variant="outline" onClick={() => setAvancados(true)}>
                 <SlidersHorizontal className="size-4" />
@@ -1224,7 +1244,13 @@ export function EntregaDepositoSection() {
       {pedirDescricao && (
         <DescricaoPreCarga gravando={gravacao.isPending} onOk={(d) => gravacao.mutate(d)} onFechar={() => setPedirDescricao(false)} />
       )}
-      {enviarAberto && <EnvioFusion onFechar={() => setEnviarAberto(false)} />}
+      {enviarAberto && (
+        <EnvioFusion
+          comCargas={filtros.pre_cargas_e_cargas}
+          onComCargas={(v) => set("pre_cargas_e_cargas", v)}
+          onFechar={() => setEnviarAberto(false)}
+        />
+      )}
       {movimentoAberto && documentoAtual && (
         <MovimentoEntregaDialog
           documento={{
@@ -1353,12 +1379,33 @@ function DescricaoPreCarga({
 
 // --- Envio ao Fusion (não existe no CISSPoder) ----------------------------------
 
-function EnvioFusion({ onFechar }: { onFechar: () => void }) {
+function composicaoLote(l: LoteEntregaDeposito): string {
+  const partes = [];
+  if (l.pre_cargas.length) partes.push(`pré-cargas ${l.pre_cargas.map((p) => p.id_precarga).join(", ")}`);
+  if (l.cargas?.length) partes.push(`cargas ${l.cargas.map((c) => `${c.id_empresa}_${c.id_planilha}`).join(", ")}`);
+  return partes.join(" + ");
+}
+
+/** Linha da grade do envio: pré-carga desta tela ou (com "Mostrar
+ *  Pré-cargas e Cargas") carga já formada no CISS. */
+type LinhaEnvio =
+  | { tipo: "P"; chave: string; pc: PreCargaGerada }
+  | { tipo: "C"; chave: string; carga: CargaEntregaDeposito };
+
+function EnvioFusion({
+  comCargas,
+  onComCargas,
+  onFechar,
+}: {
+  comCargas: boolean;
+  onComCargas: (v: boolean) => void;
+  onFechar: () => void;
+}) {
   const queryClient = useQueryClient();
   // Sempre do CISS, na hora: pré-carga pode ter sido apagada ou alterada lá.
   const dados = useQuery({
-    queryKey: ["entrega-deposito-pre-cargas"],
-    queryFn: getPreCargasEntregaDeposito,
+    queryKey: ["entrega-deposito-pre-cargas", comCargas],
+    queryFn: () => getPreCargasEntregaDeposito(comCargas),
     staleTime: 0,
     refetchOnMount: "always",
   });
@@ -1367,30 +1414,69 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
   const [veiculo, setVeiculo] = useState<VeiculoFusion | null>(null);
   const [dtSaida, setDtSaida] = useState("");
   const [aviso, setAviso] = useState<Aviso>(null);
-  const pendentes = dados.data?.pre_cargas ?? [];
-  // Marcada que sumiu do CISS numa atualização deixa de contar.
+  const linhas: LinhaEnvio[] = useMemo(
+    () => [
+      ...(dados.data?.pre_cargas ?? []).map((pc) => ({ tipo: "P" as const, chave: `P|${pc.id_empresa}|${pc.id_precarga}`, pc })),
+      ...(comCargas ? (dados.data?.cargas ?? []) : []).map((carga) => ({
+        tipo: "C" as const,
+        chave: `C|${carga.id_empresa}|${carga.id_planilha}`,
+        carga,
+      })),
+    ],
+    [dados.data, comCargas],
+  );
+  // Marcada que sumiu do CISS numa atualização (ou carga escondida ao
+  // desmarcar o filtro) deixa de contar.
   useEffect(() => {
     if (!dados.data) return;
-    const existentes = new Set(dados.data.pre_cargas.map((p) => `${p.id_empresa}|${p.id_precarga}`));
+    const existentes = new Set(linhas.map((l) => l.chave));
     setMarcadas((m) => (m.every((k) => existentes.has(k)) ? m : m.filter((k) => existentes.has(k))));
-  }, [dados.data]);
-  const escolhidas = pendentes
-    .filter((p) => marcadas.includes(`${p.id_empresa}|${p.id_precarga}`))
-    .map((p) => ({ id_empresa: p.id_empresa, id_precarga: p.id_precarga }));
+  }, [dados.data, linhas]);
+  const marcadasLinhas = linhas.filter((l) => marcadas.includes(l.chave));
+  const escolhidas = marcadasLinhas.flatMap((l) =>
+    l.tipo === "P" ? [{ id_empresa: l.pc.id_empresa, id_precarga: l.pc.id_precarga }] : [],
+  );
+  const cargasEscolhidas = marcadasLinhas.flatMap((l) =>
+    l.tipo === "C" ? [{ id_empresa: l.carga.id_empresa, id_planilha: l.carga.id_planilha }] : [],
+  );
+  const totalEscolhido = escolhidas.length + cargasEscolhidas.length;
   const corpo = {
     pre_cargas: escolhidas,
+    cargas: cargasEscolhidas,
     motorista_codigo_erp: motorista?.codigo_erp ?? null,
     veiculo_codigo_erp: veiculo?.codigo_erp ?? null,
     dt_saida: dtSaida ? `${dtSaida.replace("T", " ")}:00` : null,
   };
   const atualizar = () => void queryClient.invalidateQueries({ queryKey: ["entrega-deposito-pre-cargas"] });
-  const resultado = (r: { status: string; motivo?: string; lote?: LoteEntregaDeposito }) => {
+  const resultado = (r: ResultadoEnvioEntregaDeposito) => {
     atualizar();
     if (r.status === "enviado") {
       setMarcadas([]);
-      setAviso({ tipo: "ok", texto: `Carga ${r.lote?.codigo_erp} enviada ao Fusion.` });
+      const rot = r.roteirizacao;
+      if (rot && rot.status !== "roteirizado")
+        setAviso({
+          tipo: "erro",
+          texto: `Carga ${r.lote?.codigo_erp} enviada ao Fusion, mas NÃO roteirizada (não aparece no app do motorista): ${rot.motivo ?? rot.status}. Use "Roteirizar" abaixo.`,
+        });
+      else
+        setAviso({
+          tipo: "ok",
+          texto: `Carga ${r.lote?.codigo_erp} enviada e roteirizada no Fusion (romaneio ${r.lote?.romaneio_id}) — já aparece no app do motorista.`,
+        });
     } else setAviso({ tipo: "erro", texto: r.motivo ?? r.status });
   };
+  const roteirizar = useMutation({
+    mutationFn: (lote: LoteEntregaDeposito) => roteirizarLoteEntregaDeposito(lote.id),
+    onSuccess: (r) => {
+      atualizar();
+      setAviso(
+        r.status === "roteirizado"
+          ? { tipo: "ok", texto: `Carga ${r.lote?.codigo_erp} roteirizada (romaneio ${r.lote?.romaneio_id}).` }
+          : { tipo: "erro", texto: r.motivo ?? r.status },
+      );
+    },
+    onError: (e: unknown) => setAviso({ tipo: "erro", texto: erroTexto(e) }),
+  });
   const falhou = (e: unknown) => setAviso({ tipo: "erro", texto: erroTexto(e) });
   const preview = useMutation({ mutationFn: () => previewEnvioEntregaDeposito(corpo), onError: falhou });
   const enviar = useMutation({ mutationFn: () => enviarEntregaDeposito(corpo), onSuccess: resultado, onError: falhou });
@@ -1423,6 +1509,10 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
   });
   const lotesComFalha = (dados.data?.lotes ?? []).filter((l) => l.status !== "ENVIADO");
   const enviados = (dados.data?.lotes ?? []).filter((l) => l.status === "ENVIADO").slice(0, 10);
+  const naoRoteirizados = (dados.data?.lotes ?? []).filter(
+    // Só lote que passou pela roteirização automática: os anteriores a ela não têm registro (roteirizados na tela 3.1).
+    (l) => l.status === "ENVIADO" && !l.roteirizado_em && (l.roteirizacao_erro || l.romaneio_id),
+  );
   const fmtIso = (v?: string | null) => (v ? new Date(v).toLocaleString("pt-BR") : "");
 
   return (
@@ -1431,7 +1521,9 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
         <DialogHeader>
           <DialogTitle>Enviar ao Fusion</DialogTitle>
           <DialogDescription>
-            As pré-cargas marcadas vão juntas como uma carga só, com o motorista e o veículo escolhidos.
+            {comCargas
+              ? "As pré-cargas e cargas marcadas vão juntas como uma carga só, com o motorista e o veículo escolhidos."
+              : "As pré-cargas marcadas vão juntas como uma carga só, com o motorista e o veículo escolhidos."}
           </DialogDescription>
         </DialogHeader>
 
@@ -1445,43 +1537,67 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
           </p>
         )}
 
-        <Grade
+        <label className="-mb-1 flex w-fit items-center gap-2 text-sm">
+          <input type="checkbox" className="accent-primary" checked={comCargas} onChange={(e) => onComCargas(e.target.checked)} />
+          Mostrar Pré-cargas e Cargas
+        </label>
+        <Grade<LinhaEnvio>
           colunas={[
             {
               titulo: "",
               chave: "sel",
               largura: 32,
               alinhar: "center",
-              valor: (p) => (
-                <input type="checkbox" readOnly className="accent-primary" checked={marcadas.includes(`${p.id_empresa}|${p.id_precarga}`)} />
-              ),
+              valor: (l) => <input type="checkbox" readOnly className="accent-primary" checked={marcadas.includes(l.chave)} />,
             },
-            { titulo: "Pré-Carga", chave: "id", largura: 90, alinhar: "right", valor: (p) => p.id_precarga },
-            { titulo: "Empresa", chave: "emp", largura: 70, alinhar: "right", valor: (p) => p.id_empresa },
-            { titulo: "Descrição", chave: "desc", largura: 220, valor: (p) => p.descricao },
-            { titulo: "Docs.", chave: "docs", largura: 55, alinhar: "right", valor: (p) => p.documentos ?? "" },
-            { titulo: "Itens", chave: "itens", largura: 55, alinhar: "right", valor: (p) => p.itens ?? "" },
-            { titulo: "Usuário", chave: "usu", largura: 120, valor: (p) => p.usuario ?? "" },
-            { titulo: "Data", chave: "em", largura: 150, alinhar: "center", valor: (p) => fmtIso(p.criado_em) },
+            ...(comCargas
+              ? [{ titulo: "Tipo", chave: "tipo", largura: 80, valor: (l: LinhaEnvio) => (l.tipo === "P" ? "Pré-carga" : "Carga") }]
+              : []),
+            {
+              titulo: comCargas ? "Código" : "Pré-Carga",
+              chave: "id",
+              largura: 100,
+              alinhar: "right",
+              valor: (l) => (l.tipo === "P" ? l.pc.id_precarga : `${l.carga.id_empresa}_${l.carga.id_planilha}`),
+            },
+            { titulo: "Empresa", chave: "emp", largura: 70, alinhar: "right", valor: (l) => (l.tipo === "P" ? l.pc : l.carga).id_empresa },
+            { titulo: "Descrição", chave: "desc", largura: 220, valor: (l) => (l.tipo === "P" ? l.pc : l.carga).descricao },
+            { titulo: "Docs.", chave: "docs", largura: 55, alinhar: "right", valor: (l) => (l.tipo === "P" ? (l.pc.documentos ?? "") : "") },
+            { titulo: "Itens", chave: "itens", largura: 55, alinhar: "right", valor: (l) => (l.tipo === "P" ? (l.pc.itens ?? "") : "") },
+            {
+              titulo: comCargas ? "Usuário / Motorista" : "Usuário",
+              chave: "usu",
+              largura: 140,
+              valor: (l) => (l.tipo === "P" ? (l.pc.usuario ?? "") : [l.carga.motorista, l.carga.placa].filter(Boolean).join(" · ")),
+            },
+            {
+              titulo: "Data",
+              chave: "em",
+              largura: 150,
+              alinhar: "center",
+              valor: (l) => (l.tipo === "P" ? fmtIso(l.pc.criado_em) : fmtIso(l.carga.criado_em)),
+            },
           ]}
-          linhas={pendentes}
-          chave={(p) => `${p.id_empresa}|${p.id_precarga}`}
+          linhas={linhas}
+          chave={(l) => l.chave}
           selecionadas={new Set(marcadas)}
-          onClicar={(p) => {
-            const k = `${p.id_empresa}|${p.id_precarga}`;
-            setMarcadas((m) => (m.includes(k) ? m.filter((x) => x !== k) : [...m, k]));
-          }}
+          onClicar={(l) => setMarcadas((m) => (m.includes(l.chave) ? m.filter((x) => x !== l.chave) : [...m, l.chave]))}
           altura="h-48"
           vazia={
             dados.isFetching
               ? "Buscando pré-cargas no CISS…"
               : dados.isError
                 ? erroTexto(dados.error)
-                : "Nenhuma pré-carga desta tela pendente de envio (últimos 30 dias)."
+                : comCargas
+                  ? "Nenhuma pré-carga desta tela nem carga do CISS pendente de envio."
+                  : "Nenhuma pré-carga desta tela pendente de envio (últimos 30 dias)."
           }
         />
         <div className="-mt-2 flex items-center justify-between text-xs text-muted-foreground">
-          <span>Pré-cargas gravadas nesta tela, conferidas agora no CISS (últimos 30 dias).</span>
+          <span>
+            Pré-cargas gravadas nesta tela, conferidas agora no CISS (últimos 30 dias)
+            {comCargas ? "; cargas formadas no CISS, ainda não enviadas (últimos 7 dias)." : "."}
+          </span>
           <Button type="button" variant="ghost" size="sm" onClick={atualizar} disabled={dados.isFetching}>
             {dados.isFetching ? <LoaderCircle className="size-4 animate-spin" /> : null}
             Atualizar
@@ -1516,18 +1632,20 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
             className="sm:mr-auto"
             title="Tira as pré-cargas marcadas do envio ao Fusion (continuam no CISS). Dá pra desfazer."
             onClick={() => naoAplicavel.mutate({ pre_cargas: escolhidas, nao_aplicavel: true })}
-            disabled={!escolhidas.length || naoAplicavel.isPending}
+            disabled={!escolhidas.length || cargasEscolhidas.length > 0 || naoAplicavel.isPending}
           >
             {naoAplicavel.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Ban className="size-4" />}
             Não aplicável
           </Button>
-          <Button type="button" variant="outline" onClick={() => preview.mutate()} disabled={!escolhidas.length || preview.isPending}>
+          <Button type="button" variant="outline" onClick={() => preview.mutate()} disabled={!totalEscolhido || preview.isPending}>
             {preview.isPending && <LoaderCircle className="size-4 animate-spin" />}
             Conferir
           </Button>
-          <Button type="button" onClick={() => enviar.mutate()} disabled={!escolhidas.length || !motorista || !veiculo || enviar.isPending}>
+          <Button type="button" onClick={() => enviar.mutate()} disabled={!totalEscolhido || !motorista || !veiculo || enviar.isPending}>
             {enviar.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />}
-            Enviar {escolhidas.length || ""} pré-carga(s) como uma carga
+            {cargasEscolhidas.length
+              ? `Enviar ${escolhidas.length} pré-carga(s) e ${cargasEscolhidas.length} carga(s) como uma carga`
+              : `Enviar ${escolhidas.length || ""} pré-carga(s) como uma carga`}
           </Button>
         </DialogFooter>
 
@@ -1572,7 +1690,7 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
             {lotesComFalha.map((l) => (
               <div key={l.id} className="flex items-center gap-3 rounded-md bg-destructive/5 px-3 py-2 text-sm">
                 <span className="font-mono">{l.codigo_erp}</span>
-                <span className="text-muted-foreground">pré-cargas {l.pre_cargas.map((p) => p.id_precarga).join(", ")}</span>
+                <span className="text-muted-foreground">{composicaoLote(l)}</span>
                 <span className="min-w-0 flex-1 truncate text-destructive-text" title={l.motivo ?? ""}>
                   {l.motivo}
                 </span>
@@ -1583,14 +1701,31 @@ function EnvioFusion({ onFechar }: { onFechar: () => void }) {
             ))}
           </div>
         )}
+        {naoRoteirizados.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <p className="text-sm font-medium text-destructive-text">Enviadas mas não roteirizadas (não aparecem no app do motorista)</p>
+            {naoRoteirizados.map((l) => (
+              <div key={l.id} className="flex items-center gap-3 rounded-md bg-destructive/5 px-3 py-2 text-sm">
+                <span className="font-mono">{l.codigo_erp}</span>
+                <span className="text-muted-foreground">romaneio {l.romaneio_id ?? "?"}</span>
+                <span className="min-w-0 flex-1 truncate text-destructive-text" title={l.roteirizacao_erro ?? ""}>
+                  {l.roteirizacao_erro}
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={() => roteirizar.mutate(l)} disabled={roteirizar.isPending}>
+                  Roteirizar
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
         {enviados.length > 0 && (
           <div className="flex flex-col gap-1 text-sm">
             <p className="font-medium">Últimas cargas enviadas</p>
             {enviados.map((l) => (
               <p key={l.id} className="text-muted-foreground">
-                <span className="font-mono text-foreground">{l.codigo_erp}</span> · pré-cargas{" "}
-                {l.pre_cargas.map((p) => p.id_precarga).join(", ")} · {l.motorista_nome} / {l.veiculo_descricao} ·{" "}
+                <span className="font-mono text-foreground">{l.codigo_erp}</span> · {composicaoLote(l)} · {l.motorista_nome} / {l.veiculo_descricao} ·{" "}
                 {fmtIso(l.enviado_em)}
+                {l.roteirizado_em ? ` · roteirizada (romaneio ${l.romaneio_id})` : l.romaneio_id || l.roteirizacao_erro ? " · não roteirizada" : ""}
               </p>
             ))}
           </div>

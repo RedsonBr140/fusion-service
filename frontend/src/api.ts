@@ -505,9 +505,24 @@ export interface LoteEntregaDeposito {
   veiculo_codigo_erp: string | null;
   veiculo_descricao: string | null;
   tentativas: number;
+  /** Romaneio do Fusion (t10_id) e roteirização automática (atualizaSeqRomaneio). */
+  romaneio_id: number | null;
+  roteirizado_em: string | null;
+  roteirizacao_erro: string | null;
   criado_em: string | null;
   enviado_em: string | null;
   pre_cargas: PreCargaGerada[];
+  cargas?: CargaEntregaDeposito[];
+}
+
+/** Carga já formada no CISS, oferecida no envio com "Mostrar Pré-cargas e Cargas". */
+export interface CargaEntregaDeposito {
+  id_empresa: number;
+  id_planilha: number;
+  descricao: string;
+  motorista?: string | null;
+  placa?: string | null;
+  criado_em?: string | null;
 }
 
 export interface FiltrosEntregaDeposito {
@@ -591,12 +606,13 @@ export function gravarPreCargaEntregaDeposito(dados: {
   return request("/api/entrega-deposito/gravar", { method: "POST", body: JSON.stringify(dados) });
 }
 
-export function getPreCargasEntregaDeposito(): Promise<{
+export function getPreCargasEntregaDeposito(comCargas = false): Promise<{
   pre_cargas: PreCargaGerada[];
+  cargas: CargaEntregaDeposito[];
   nao_aplicaveis: PreCargaGerada[];
   lotes: LoteEntregaDeposito[];
 }> {
-  return request("/api/entrega-deposito/pre-cargas");
+  return request(`/api/entrega-deposito/pre-cargas${comCargas ? "?cargas=1" : ""}`);
 }
 
 export interface MovimentoEntrega {
@@ -631,6 +647,7 @@ export function marcarNaoAplicavelEntregaDeposito(dados: {
 
 export interface EnvioEntregaDeposito {
   pre_cargas?: { id_empresa: number; id_precarga: number }[];
+  cargas?: { id_empresa: number; id_planilha: number }[];
   motorista_codigo_erp?: string | null;
   veiculo_codigo_erp?: string | null;
   dt_saida?: string | null;
@@ -641,6 +658,7 @@ export interface ResultadoEnvioEntregaDeposito {
   status: string;
   motivo?: string;
   avisos?: string[];
+  roteirizacao?: { status: string; motivo?: string; romaneio_id?: number | null };
   lote?: LoteEntregaDeposito;
 }
 
@@ -652,6 +670,11 @@ export function previewEnvioEntregaDeposito(
 
 export function enviarEntregaDeposito(dados: EnvioEntregaDeposito): Promise<ResultadoEnvioEntregaDeposito> {
   return request("/api/entrega-deposito/envio", { method: "POST", body: JSON.stringify(dados) });
+}
+
+/** Repete a roteirização no Fusion de um lote já enviado. */
+export function roteirizarLoteEntregaDeposito(id: number): Promise<ResultadoEnvioEntregaDeposito> {
+  return request(`/api/entrega-deposito/lotes/${id}/roteirizar`, { method: "POST" });
 }
 
 export function reenviarLoteEntregaDeposito(

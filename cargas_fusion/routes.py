@@ -1205,17 +1205,25 @@ def entrega_deposito_gravar():
 @login_required
 def entrega_deposito_pre_cargas():
     """Pré-cargas lidas ao vivo do CISS (podem ter sido apagadas ou
-    alteradas no CISSPoder) + os lotes já criados aqui."""
+    alteradas no CISSPoder) + os lotes já criados aqui. `?cargas=1`
+    ("Mostrar Pré-cargas e Cargas") traz também as cargas já formadas no
+    CISS, pra irem no mesmo lote."""
     db = get_db()
     client, erro = _ciss_ou_503()
     if erro:
         return erro
     try:
         pre_cargas = ed.listar_pre_cargas_disponiveis(db, client)
+        cargas = ed.listar_cargas_disponiveis(db, client) if request.args.get("cargas") == "1" else []
     except CissDbError:
         return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503
     return jsonify(
-        {"pre_cargas": pre_cargas, "nao_aplicaveis": ed.listar_nao_aplicaveis(db), "lotes": ed.listar_lotes(db)}
+        {
+            "pre_cargas": pre_cargas,
+            "cargas": cargas,
+            "nao_aplicaveis": ed.listar_nao_aplicaveis(db),
+            "lotes": ed.listar_lotes(db),
+        }
     ), 200
 
 
@@ -1242,7 +1250,7 @@ def _lote_provisorio(corpo: dict):
     if erro:
         return None, erro
     try:
-        return ed.lote_provisorio(get_db(), client, _chaves_da_requisicao(corpo)), None
+        return ed.lote_provisorio(get_db(), client, _chaves_da_requisicao(corpo), _cargas_da_requisicao(corpo)), None
     except ed.LoteInvalido as exc:
         return None, (jsonify({"error": str(exc)}), 400)
     except CissDbError:
@@ -1254,6 +1262,13 @@ def _chaves_da_requisicao(corpo: dict) -> list[tuple[int, int]]:
         return [(int(p["id_empresa"]), int(p["id_precarga"])) for p in corpo.get("pre_cargas") or []]
     except (KeyError, TypeError, ValueError):
         raise ed.LoteInvalido("Pré-cargas inválidas.") from None
+
+
+def _cargas_da_requisicao(corpo: dict) -> list[tuple[int, int]]:
+    try:
+        return [(int(c["id_empresa"]), int(c["id_planilha"])) for c in corpo.get("cargas") or []]
+    except (KeyError, TypeError, ValueError):
+        raise ed.LoteInvalido("Cargas inválidas.") from None
 
 
 def _montar_envio(lote: dict, corpo: dict):
@@ -1269,7 +1284,7 @@ def _montar_envio(lote: dict, corpo: dict):
     try:
         motorista = service.motorista_por_codigo_erp(_fusion_portal_client(), mot_cod) if mot_cod else None
         veiculo = service.veiculo_por_codigo_erp(_fusion_portal_client(), vei_cod) if vei_cod else None
-        montado = ed.montar_payload_lote(client, lote, motorista, veiculo, dt_saida=dt_saida)
+        montado = ed.montar_payload_lote(client, lote, motorista, veiculo, dt_saida=dt_saida, conn=get_db())
     except CissDbError:
         return None, (jsonify({"error": MSG_CISS_INDISPONIVEL}), 503)
     except FusionPortalError:
@@ -1349,3 +1364,16 @@ def entrega_deposito_reenviar(lote_id: int):
         return jsonify({"error": "Lote não encontrado."}), 404
     corpo = _corpo()
     return _enviar(lote, corpo, forcar=bool(corpo.get("forcar")))
+
+
+@bp.post("/entrega-deposito/lotes/<int:lote_id>/roteirizar")
+@login_required
+def entrega_deposito_roteirizar(lote_id: int):
+    """Repete a roteirização (`atualizaSeqRomaneio`) de um lote já enviado
+    — a automática, logo depois do envio, pode ter falhado."""
+    saida = ed.roteirizar_lote(get_db(), _fusion_client(), lote_id)
+    if saida["status"] == "nao_encontrado":
+        return jsonify({"error": "Lote não encontrado."}), 404
+    if saida["status"] == "nao_enviado":
+        return jsonify({"error": "Lote ainda não foi enviado ao Fusion."}), 400
+    return jsonify({**saida, "lote": ed.buscar_lote(get_db(), lote_id)}), 200

@@ -89,6 +89,12 @@ def _migrar_entrega_deposito(conn: sqlite3.Connection) -> None:
     info = {row["name"]: row for row in conn.execute("PRAGMA table_info(entrega_deposito_lote_precarga)")}
     if info["lote_id"]["notnull"] or "usuario" not in info:
         _recriar_lote_precarga(conn)
+    if _tabela_existe(conn, "entrega_deposito_lote"):
+        colunas_lote = _colunas(conn, "entrega_deposito_lote")
+        # Roteirização automática depois do envio (atualizaSeqRomaneio).
+        for coluna, tipo in (("romaneio_id", "INTEGER"), ("roteirizado_em", "TEXT"), ("roteirizacao_erro", "TEXT")):
+            if coluna not in colunas_lote:
+                conn.execute(f"ALTER TABLE entrega_deposito_lote ADD COLUMN {coluna} {tipo}")
     colunas = _colunas(conn, "entrega_deposito_lote_precarga")
     # "Não aplicável": pré-carga desta tela que não vai ao Fusion.
     if "nao_aplicavel_em" not in colunas:

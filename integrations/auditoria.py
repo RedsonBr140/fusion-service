@@ -101,6 +101,11 @@ def _cancela_carga(args, kwargs, resultado) -> tuple[str, Campos]:
     ]
 
 
+def _atualiza_seq_romaneio(args, kwargs, resultado) -> tuple[str, Campos]:
+    romaneio = args[0] if args else kwargs.get("id_romaneio")
+    return "🗺️ Fusion · atualizaSeqRomaneio (roteirizar)", [("Romaneio", _lista([romaneio]), True)]
+
+
 def _send_clientes(args, kwargs, resultado) -> tuple[str, Campos]:
     clientes = args[0] if args else kwargs.get("clientes") or []
     return "👤 Fusion · sendClientes", [
@@ -239,6 +244,7 @@ FORMATADORES: dict[str, Callable] = {
     "save_carga": _save_carga,
     "save_entrega_servico": _save_entrega_servico,
     "cancela_carga": _cancela_carga,
+    "atualiza_seq_romaneio": _atualiza_seq_romaneio,
     "send_clientes": _send_clientes,
     "send_motoristas": _send_motoristas,
     "send_veiculos": _send_veiculos,
@@ -289,7 +295,7 @@ def _registrar(formatador, args, kwargs, resultado, exc) -> None:
             discord.atividade(titulo, cor=discord.COR_ERRO, campos=campos)
             return
         cor = discord.COR_SUCESSO
-        if resultado is not None and titulo.startswith(("🚚", "📦", "👤", "🧑", "🚛", "✅")):
+        if resultado is not None and titulo.startswith(("🚚", "📦", "👤", "🧑", "🚛", "✅", "🗺️")):
             campos.append(("Resposta do Fusion", _resultado(resultado), False))
             if _fusion_recusou(resultado):
                 cor = discord.COR_AVISO

@@ -284,6 +284,10 @@ CREATE TABLE IF NOT EXISTS entrega_deposito_lote (
     veiculo_codigo_erp    TEXT,
     veiculo_descricao     TEXT,
     tentativas            INTEGER NOT NULL DEFAULT 0,
+    -- Roteirização automática depois do envio (atualizaSeqRomaneio).
+    romaneio_id           INTEGER,
+    roteirizado_em        TEXT,
+    roteirizacao_erro     TEXT,
     criado_em             TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     enviado_em            TEXT,
     atualizado_em         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -301,3 +305,15 @@ CREATE TABLE IF NOT EXISTS entrega_deposito_lote_precarga (
     PRIMARY KEY (id_empresa, id_precarga)
 );
 CREATE INDEX IF NOT EXISTS idx_entrega_deposito_lote_precarga_lote ON entrega_deposito_lote_precarga (lote_id);
+
+-- "Mostrar Pré-cargas e Cargas": carga já formada no CISS (RETIRADA_PRODUTOS)
+-- que vai no mesmo lote das pré-cargas — uma carga só no Fusion. Uma carga
+-- entra em um lote só (PK).
+CREATE TABLE IF NOT EXISTS entrega_deposito_lote_carga (
+    lote_id      INTEGER NOT NULL REFERENCES entrega_deposito_lote (id),
+    id_empresa   INTEGER NOT NULL,
+    id_planilha  INTEGER NOT NULL,
+    descricao    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (id_empresa, id_planilha)
+);
+CREATE INDEX IF NOT EXISTS idx_entrega_deposito_lote_carga_lote ON entrega_deposito_lote_carga (lote_id);

@@ -417,6 +417,22 @@ class FusionClient:
             },
         )
 
+    def atualiza_seq_romaneio(self, id_romaneio: str | int) -> object:
+        """Roteiriza o romaneio no servidor do Fusion — o mesmo efeito de
+        "Roteirizar" → "Gravar" na tela 3.1, sem abrir a tela: marca
+        `t10_sn_planejada = S`, calcula km/tempo/previsões e a carga passa a
+        aparecer no app do motorista. A doc (KB nstech 558200) promete o
+        texto `"OK - Romaneio em resequenciamento"`; testado em produção
+        (2026-12-04, romaneio de teste 843151) a resposta é o payload de uma
+        pendência `T10_ROMANEIO_ROTEIRIZADO` (formato do `getIntErp`). A
+        ordem das entregas é a que o Fusion escolhe. Ver
+        `docs/fusion-roteirizar.md`."""
+        return _chamar(
+            self._config.api_url,
+            "atualizaSeqRomaneio",
+            {"login": self._config.login, "senha": self._config.senha, "id_romaneio": str(id_romaneio)},
+        )
+
     def set_int_erp(self, int_id: str, retorno_carga: str, carga: str | None = None) -> object:
         """Confirma ao Fusion que a pendência `int_id` (`CODIGO_INT` do
         getIntErp) foi recebida e internalizada no ERP. Sucesso documentado

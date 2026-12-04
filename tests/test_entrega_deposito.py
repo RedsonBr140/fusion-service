@@ -285,6 +285,17 @@ class _FusionFalso:
         self.cargas.append(dados)
         return {"success": "0,123", "errors": []}
 
+    roteirizar = None  # None = resposta real de sucesso; senão, o que devolver/levantar
+    roteirizados: list
+
+    def atualiza_seq_romaneio(self, id_romaneio):
+        self.__dict__.setdefault("roteirizados", []).append(id_romaneio)
+        if isinstance(self.roteirizar, Exception):
+            raise self.roteirizar
+        if self.roteirizar is not None:
+            return self.roteirizar
+        return [{"TIPO_INT": "T10_ROMANEIO_ROTEIRIZADO", "t10_id": str(id_romaneio), "t10_sn_planejada": "S"}]
+
     def send_clientes(self, dados):
         return {"success": "1", "errors": []}
 
@@ -445,3 +456,139 @@ def test_nao_aplicavel_recusa_de_fora_e_em_lote(conn):
     with pytest.raises(ed.LoteInvalido, match="já está no lote"):
         ed.marcar_nao_aplicavel(conn, [(1, 501), (1, 500)], usuario="x")
     assert ed.listar_nao_aplicaveis(conn) == []  # nada marcado: tudo ou nada
+
+
+# --- "Mostrar Pré-cargas e Cargas" -----------------------------------------
+
+
+class _CissComCargas(_CissFalso):
+    """Cargas 1_900 (pedido 9001 novo + 501 vindo da pré-carga 500) e 1_901."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.cargas = {(1, 900): "TRIUNFO", (1, 901): "RECIFE", (2, 902): "SERRA"}
+
+    def get_cargas(self, inicio, fim, limite=100, id_empresa=None, apenas_fusion=True):
+        return [{"IDEMPRESA": e, "IDPLANILHA": p, "DESCRCIDADE": c, "UF": "PE", "DTALTERACAO": "x"}
+                for (e, p), c in self.cargas.items()]
+
+    def get_cargas_com_pedido_resolvido(self, cargas):
+        return set(cargas)
+
+    def get_carga_detalhe(self, e, p):
+        c = self.cargas.get((e, p))
+        return {"IDEMPRESA": e, "IDPLANILHA": p, "DESCRCIDADE": c, "UF": "PE", "OBSERVACAO": ""} if c else None
+
+    def get_itens_carga(self, e, p):
+        return [
+            {"IDPLANILHADOCORI": 90010, "IDORCAMENTO": 9001, "IDCLIFOR": 7, "QTDPRODUTO": "1",
+             "IDSUBPRODUTO": 3, "VALTOTLIQUIDO": "10", "DESCRCOMPRODUTO": "X"},
+            {"IDPLANILHADOCORI": 5000, "IDORCAMENTO": 501, "IDCLIFOR": 7, "QTDPRODUTO": "1",
+             "IDSUBPRODUTO": 3, "VALTOTLIQUIDO": "10", "DESCRCOMPRODUTO": "X"},
+        ]
+
+    def get_origem_pre_cargas_da_carga(self, e, p):
+        return {5000: {500}}
+
+
+def test_lista_de_cargas_tira_enviadas_e_em_lote(conn):
+    from cargas_fusion import service
+    ciss = _CissComCargas()
+    service._marcar_enviada_na_fila(conn, 1, 901)
+    lista = ed.listar_cargas_disponiveis(conn, ciss)
+    assert [(c["id_empresa"], c["id_planilha"]) for c in lista] == [(1, 900), (2, 902)]
+    assert lista[0]["descricao"] == "CARGA 1_900 - TRIUNFO/PE"
+    with pytest.raises(ed.LoteInvalido, match="já foi enviada"):
+        ed.lote_provisorio(conn, ciss, [], [(1, 901)])
+    with pytest.raises(ed.LoteInvalido, match="misturar"):
+        ed.lote_provisorio(conn, ciss, [], [(1, 900), (2, 902)])
+
+
+def test_pre_carga_e_carga_viram_uma_carga_so(conn):
+    from cargas_fusion import service
+    _gerar(conn)
+    ciss = _CissComCargas()
+    lote = ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [(1, 500)], [(1, 900)]), usuario="u", id_usuario_ciss=1)
+    assert [c["id_planilha"] for c in lote["cargas"]] == [900]
+    assert (1, 900) not in {(c["id_empresa"], c["id_planilha"]) for c in ed.listar_cargas_disponiveis(conn, ciss)}
+    with pytest.raises(ed.LoteInvalido, match="já está em outro lote"):
+        ed.lote_provisorio(conn, ciss, [], [(1, 900)])
+
+    carga, servico, avisos, bloq, _ = ed.montar_payload_lote(ciss, lote, MOT, VEI, conn=conn)
+    assert not bloq
+    # o pedido 501 da carga veio da pré-carga 500 do mesmo lote: não duplica
+    assert [s["pedido_erp"] for s in servico] == ["501_PC500", "9001_900"]
+    assert [e["seq_entrega"] for e in carga["cargas"][0]["entregas_carga"]] == ["1", "2"]
+    assert carga["cargas"][0]["codigo_erp"] == lote["codigo_erp"]
+
+    saida = ed.enviar_lote(conn, _FusionFalso(), lote["id"], carga, servico, avisos, bloq,
+                           motorista=MOT, veiculo=VEI, clientes_por_idclifor={})
+    assert saida["status"] == "enviado"
+    assert (1, 900) in service.cargas_ja_enviadas(conn)
+    assert service.buscar_item_fila(conn, 1, 900)["integrada_manualmente"] is True
+
+
+def test_so_cargas_e_carga_enviada_por_fora_bloqueia_reenvio(conn):
+    from cargas_fusion import service
+    ciss = _CissComCargas()
+    lote = ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [], [(1, 900)]), usuario="u", id_usuario_ciss=1)
+    _c, servico, _a, bloq, _ = ed.montar_payload_lote(ciss, lote, MOT, VEI, conn=conn)
+    assert not bloq and [s["pedido_erp"] for s in servico] == ["9001_900", "501_900"]
+    service._marcar_enviada_na_fila(conn, 1, 900)
+    *_, bloq, _ = ed.montar_payload_lote(ciss, lote, MOT, VEI, conn=conn)
+    assert any("outro caminho" in a for a in bloq)
+
+
+# --- Roteirização automática depois do envio -------------------------------
+
+
+def _lote_enviado(conn, fusion):
+    _gerar(conn)
+    ciss = _CissFalso()
+    lote = ed.criar_lote(conn, ed.lote_provisorio(conn, ciss, [(1, 500)]), usuario="u", id_usuario_ciss=1)
+    carga, servico, avisos, bloq, _ = ed.montar_payload_lote(ciss, lote, MOT, VEI)
+    return ed.enviar_lote(conn, fusion, lote["id"], carga, servico, avisos, bloq, motorista=MOT, veiculo=VEI,
+                          clientes_por_idclifor={})
+
+
+def test_envio_roteiriza_o_romaneio_do_save_carga(conn):
+    fusion = _FusionFalso()
+    saida = _lote_enviado(conn, fusion)
+    assert saida["status"] == "enviado" and saida["roteirizacao"]["status"] == "roteirizado"
+    assert fusion.roteirizados == [123]
+    lote = saida["lote"]
+    assert lote["romaneio_id"] == 123 and lote["roteirizado_em"] and lote["roteirizacao_erro"] is None
+
+
+@pytest.mark.parametrize("resposta, trecho", [
+    ({"msg": "Romaneio nao encontrado"}, "nao encontrado"),
+    ("Erro: romaneio bloqueado", "bloqueado"),
+])
+def test_recusa_da_roteirizacao_nao_desfaz_o_envio_e_pode_repetir(conn, resposta, trecho):
+    from integrations.fusion import FusionUnavailable
+    fusion = _FusionFalso()
+    fusion.roteirizar = resposta
+    saida = _lote_enviado(conn, fusion)
+    assert saida["status"] == "enviado" and saida["roteirizacao"]["status"] == "erro"
+    assert saida["lote"]["status"] == "ENVIADO" and trecho in saida["lote"]["roteirizacao_erro"]
+    fusion.roteirizar = FusionUnavailable()
+    assert ed.roteirizar_lote(conn, fusion, saida["lote"]["id"])["motivo"] == "Fusion indisponível."
+    fusion.roteirizar = None
+    assert ed.roteirizar_lote(conn, fusion, saida["lote"]["id"])["status"] == "roteirizado"
+    assert ed.buscar_lote(conn, saida["lote"]["id"])["roteirizacao_erro"] is None
+
+
+def test_romaneio_do_save_carga():
+    assert ed.romaneio_do_save_carga({"success": "0,843151", "errors": []}) == 843151
+    assert ed.romaneio_do_save_carga({"success": "8814621"}) is None
+    assert ed.romaneio_do_save_carga("O Array de Dados do saveCarga tem que ser um array") is None
+
+
+def test_sem_romaneio_conhecido_vira_erro_de_roteirizacao(conn):
+    class SemId(_FusionFalso):
+        def save_carga(self, dados):
+            return {"success": "0", "errors": []}
+    fusion = SemId()
+    saida = _lote_enviado(conn, fusion)
+    assert saida["status"] == "enviado" and saida["roteirizacao"]["status"] == "erro"
+    assert "tela 3.1" in saida["lote"]["roteirizacao_erro"] and not getattr(fusion, "roteirizados", [])
