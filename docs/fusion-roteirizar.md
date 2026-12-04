@@ -56,8 +56,10 @@ documenta o retorno `"OK - Romaneio em resequenciamento"`, mas na prática:
 - Rota calculada pelo servidor do Fusion (o mesmo motor da tela), na ordem
   que o próprio Fusion escolhe — não necessariamente a `seq_entrega` que
   mandamos.
-- Não conferido: se aparece no app do motorista (precisa olhar o celular do
-  `TESTE CPD`).
+- **Apareceu no app do motorista** (`TESTE CPD`, conferido pelo usuário).
+  Depois a carga de teste foi cancelada (`cancelaCarga`, romaneio
+  `Cancelado`; o pedido `TESTE_CLAUDE_ROT001` voltou solto). Ficam no Fusion,
+  sem como apagar: cliente 99999901, veículo 99999901 (`TST9C01`) e o pedido.
 
 `sendVeiculos` exige `seq_id`, `campo_alt`, `anoModelo`, `anoFabricacao`;
 `sendClientes` exige `seq_id` numérico; `saveCarga` exige `codveiculo`

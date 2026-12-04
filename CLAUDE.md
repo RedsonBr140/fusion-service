@@ -960,7 +960,8 @@ capturado em `docs/entrega-deposito-precarga.md` e
   `atualizaSeqRomaneio(id_romaneio)` com o `t10_id` que vem no sucesso do
   `saveCarga` (`"0,<t10_id>"`, `romaneio_do_save_carga`). O servidor do
   Fusion roteiriza sozinho, como "Roteirizar" → "Gravar" da tela 3.1: marca
-  `t10_sn_planejada = S` e calcula km, tempo e previsões. A ordem das
+  `t10_sn_planejada = S` e calcula km, tempo e previsões; a carga aparece no
+  app do motorista (confirmado no celular do motorista de teste). A ordem das
   entregas é a que o Fusion escolhe. Testado em produção com o romaneio de
   teste 843151, ver `docs/fusion-roteirizar.md`. A doc promete `"OK -
   Romaneio em resequenciamento"`, mas a resposta real é o payload de uma
