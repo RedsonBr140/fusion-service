@@ -372,7 +372,7 @@ export function enviarPreCargaFusion(
 export function enviarPreCargaFusionSolta(
   idEmpresa: number,
   idPrecarga: number,
-  itens?: number[] | null,
+  itens?: string[] | null,
   forcar = false
 ): Promise<ResultadoEnvioCargaFusion> {
   return request(`/api/pre-cargas/${idEmpresa}/${idPrecarga}/enviar-solta`, {

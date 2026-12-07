@@ -688,12 +688,42 @@ def test_ver_carga_restringe_aos_itens_selecionados(client, app, config):
         detalhe=DETALHE, itens=[ITEM, ITEM2], clientes={26623: None}
     )
 
-    resp = client.get(f"{PREFIXO}/cargas/3/22099141?itens=2")
+    resp = client.get(f"{PREFIXO}/cargas/3/22099141?itens=22083048:2")
 
     corpo = resp.get_json()
     assert len(corpo["itens"]) == 2, "itens continua trazendo todos, pra tela desenhar as caixinhas"
     assert len(corpo["payload"]["entrega"]) == 1
     assert corpo["payload"]["entrega"][0]["pedido_erp"] == "612443_22099141"
+
+
+def test_ver_carga_selecao_distingue_pedidos_com_mesma_sequencia(client, app, config):
+    """`NUMSEQUENCIA` reseta por pré-nota: dois pedidos de uma linha só têm
+    os dois `NUMSEQUENCIA = 1` (carga `1_22345096`). Escolher um não pode
+    levar o outro junto."""
+    usuario_com_a_tool(client, config)
+    item2_mesma_sequencia = {**ITEM2, "NUMSEQUENCIA": 1}
+    app.config["CISS_DB_CLIENT"] = CissClientFalso(
+        detalhe=DETALHE, itens=[ITEM, item2_mesma_sequencia], clientes={26623: None}
+    )
+
+    resp = client.get(f"{PREFIXO}/cargas/3/22099141?itens=22083048:1")
+
+    corpo = resp.get_json()
+    assert [e["pedido_erp"] for e in corpo["payload"]["entrega"]] == ["612443_22099141"]
+
+
+def test_ver_carga_selecao_so_com_sequencia_nao_seleciona_nada(client, app, config):
+    """Formato antigo (só `NUMSEQUENCIA`) é ambíguo: descartado, vira
+    "nenhuma entrega selecionada" em vez de mandar pedido a mais."""
+    usuario_com_a_tool(client, config)
+    app.config["CISS_DB_CLIENT"] = CissClientFalso(
+        detalhe=DETALHE, itens=[ITEM, ITEM2], clientes={26623: None}
+    )
+
+    resp = client.get(f"{PREFIXO}/cargas/3/22099141?itens=2")
+
+    corpo = resp.get_json()
+    assert any("Nenhuma entrega selecionada" in a for a in corpo["avisos"])
 
 
 def test_ver_carga_sem_nenhum_item_selecionado_avisa(client, app, config):
@@ -721,7 +751,7 @@ def test_enviar_carga_usa_selecao_do_corpo(client, app, config):
 
     resp = client.post(
         f"{PREFIXO}/cargas/3/22099141/enviar",
-        json={"motorista_codigo_erp": "M-1", "veiculo_codigo_erp": "V-1", "itens": [1]},
+        json={"motorista_codigo_erp": "M-1", "veiculo_codigo_erp": "V-1", "itens": ["22083047:1"]},
     )
 
     assert resp.get_json()["status"] == "enviada"

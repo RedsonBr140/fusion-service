@@ -102,7 +102,7 @@ export function useEnviarPreCargaSolta() {
     }: {
       idEmpresa: number;
       idPrecarga: number;
-      itens?: number[] | null;
+      itens?: string[] | null;
       forcar?: boolean;
     }) => enviarPreCargaFusionSolta(idEmpresa, idPrecarga, itens, forcar),
     onSuccess: (_dados, variaveis) => {

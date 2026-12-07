@@ -131,8 +131,8 @@ export interface ItemCargaFusion {
 export interface SelecaoEnvioCargaFusion {
   motoristaCodigoErp?: string | null;
   veiculoCodigoErp?: string | null;
-  /** NUMSEQUENCIA das entregas escolhidas; `null`/ausente = todas. */
-  itens?: number[] | null;
+  /** `"<IDPLANILHADOCORI>:<NUMSEQUENCIA>"` dos itens escolhidos; `null`/ausente = todos. */
+  itens?: string[] | null;
   /** "AAAA-MM-DDTHH:MM" (valor de <input type="datetime-local">) ou
    * "AAAA-MM-DD HH:MM:SS"; ausente/null usa o default do backend
    * (<dia atual + 1> 07:00, D3 da spec). */
@@ -254,7 +254,7 @@ export interface ItemPreCargaFusion {
 export interface SelecaoEnvioPreCargaFusion {
   motoristaCodigoErp?: string | null;
   veiculoCodigoErp?: string | null;
-  itens?: number[] | null;
+  itens?: string[] | null;
   dtSaida?: string | null;
 }
 

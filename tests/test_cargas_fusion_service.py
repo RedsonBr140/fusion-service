@@ -975,19 +975,19 @@ def test_filtrar_itens_selecionados_sem_selecao_devolve_todos():
     assert service.filtrar_itens_selecionados(itens, None) == itens
 
 
-def test_filtrar_itens_selecionados_restringe_pela_sequencia():
-    itens = [{"NUMSEQUENCIA": 1}, {"NUMSEQUENCIA": 2}, {"NUMSEQUENCIA": 3}]
+def test_filtrar_itens_selecionados_restringe_por_pedido_e_sequencia():
+    a1 = {"IDPLANILHADOCORI": 10, "NUMSEQUENCIA": 1}
+    a2 = {"IDPLANILHADOCORI": 10, "NUMSEQUENCIA": 2}
+    b1 = {"IDPLANILHADOCORI": 20, "NUMSEQUENCIA": 1}
 
-    assert service.filtrar_itens_selecionados(itens, {1, 3}) == [
-        {"NUMSEQUENCIA": 1},
-        {"NUMSEQUENCIA": 3},
-    ]
+    assert service.filtrar_itens_selecionados([a1, a2, b1], {(10, 1), (10, 2)}) == [a1, a2]
+    assert service.filtrar_itens_selecionados([a1, a2, b1], {(20, 1)}) == [b1]
 
 
 def test_filtrar_itens_selecionados_vazio_devolve_lista_vazia():
     """Selecionar nada é diferente de não selecionar nada — a pessoa
     desmarcou tudo de propósito."""
-    itens = [{"NUMSEQUENCIA": 1}]
+    itens = [{"IDPLANILHADOCORI": 10, "NUMSEQUENCIA": 1}]
 
     assert service.filtrar_itens_selecionados(itens, set()) == []
 

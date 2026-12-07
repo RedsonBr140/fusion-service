@@ -109,14 +109,36 @@ def _inteiro_ou_none(valor) -> int | None:
         return None
 
 
-def _selecao_de_itens(valor) -> set[int] | None:
+def _valores_da_selecao(valor) -> list:
+    if isinstance(valor, str):
+        return [v.strip() for v in valor.split(",") if v.strip()]
+    return list(valor)
+
+
+def _selecao_de_itens(valor) -> set[tuple[int, int]] | None:
+    """Seleção de itens da carga/pré-carga: `"<IDPLANILHADOCORI>:<NUMSEQUENCIA>"`.
+
+    `NUMSEQUENCIA` sozinho não identifica o item: reseta por pré-nota, e
+    dois pedidos de uma linha só têm os dois `NUMSEQUENCIA = 1` (carga
+    `1_22345096`). Token fora do formato é descartado: seleção que não casa
+    com nada vira aviso bloqueante, nunca envio a mais."""
     if valor is None:
         return None
-    if isinstance(valor, str):
-        bruto = [v for v in valor.split(",") if v.strip()]
-    else:
-        bruto = valor
-    numeros = {_inteiro_ou_none(v) for v in bruto}
+    chaves = set()
+    for v in _valores_da_selecao(valor):
+        pedido, sep, sequencia = str(v).partition(":")
+        chave = (_inteiro_ou_none(pedido), _inteiro_ou_none(sequencia))
+        if sep and None not in chave:
+            chaves.add(chave)
+    return chaves
+
+
+def _sequencias_do_pedido(valor) -> set[int] | None:
+    """Seleção de itens dentro de **um** pedido (reenvio solto): aí
+    `NUMSEQUENCIA` basta, o pedido já vem na rota."""
+    if valor is None:
+        return None
+    numeros = {_inteiro_ou_none(v) for v in _valores_da_selecao(valor)}
     numeros.discard(None)
     return numeros
 
@@ -142,7 +164,7 @@ def _montar_preview(
     *,
     motorista_codigo_erp: str | None = None,
     veiculo_codigo_erp: str | None = None,
-    itens_selecionados: set[int] | None = None,
+    itens_selecionados: set[tuple[int, int]] | None = None,
     dt_saida: str | None = None,
 ):
     detalhe = client.get_carga_detalhe(id_empresa, id_planilha)
@@ -195,7 +217,7 @@ def _montar_preview_pre_carga(
     *,
     motorista_codigo_erp: str | None = None,
     veiculo_codigo_erp: str | None = None,
-    itens_selecionados: set[int] | None = None,
+    itens_selecionados: set[tuple[int, int]] | None = None,
     dt_saida: str | None = None,
 ):
     detalhe = client.get_pre_carga_detalhe(id_empresa, id_precarga)
@@ -536,7 +558,7 @@ def reenviar_pedido_carga_solta(id_empresa: int, id_planilha: int, id_pedido_ori
             id_planilha,
             id_pedido_origem,
             usuario,
-            itens_selecionados=_selecao_de_itens(corpo.get("itens")),
+            itens_selecionados=_sequencias_do_pedido(corpo.get("itens")),
         )
     except CissDbError:
         return jsonify({"error": MSG_CISS_INDISPONIVEL}), 503

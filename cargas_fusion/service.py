@@ -1226,7 +1226,7 @@ def preparar_envio_pre_carga_solta(
     id_empresa: int,
     id_precarga: int,
     *,
-    itens_selecionados: set[int] | None = None,
+    itens_selecionados: set[tuple[int, int]] | None = None,
 ) -> tuple[list[dict], list[str], list[str], list[Mapping[str, object]], dict] | None:
     """Busca no CISS (`client`, `CissClient`) tudo que
     `montar_payload_pre_carga_solta` precisa e monta o payload — extraído
@@ -1256,19 +1256,26 @@ def preparar_envio_pre_carga_solta(
 
 
 def filtrar_itens_selecionados(
-    itens: Sequence[Mapping[str, object]], numeros_sequencia: set[int] | None
+    itens: Sequence[Mapping[str, object]], selecao: set[tuple[int, int]] | None
 ) -> list[Mapping[str, object]]:
-    """Os itens da carga, restritos à seleção da tela.
+    """Os itens da carga, restritos à seleção da tela: pares
+    `(IDPLANILHADOCORI, NUMSEQUENCIA)`. `NUMSEQUENCIA` sozinho não serve:
+    reseta por pré-nota, então dois pedidos de uma linha só têm os dois
+    `NUMSEQUENCIA = 1`, e desmarcar um desmarcava o outro (carga
+    `1_22345096`).
 
-    `numeros_sequencia=None` significa "nenhuma seleção explícita" — todos
+    `selecao=None` significa "nenhuma seleção explícita" — todos
     os itens entram, o comportamento de antes de existir seleção. Uma
     seleção vazia (`set()`) é diferente: significa que a pessoa desmarcou
     tudo, e o resultado é uma lista vazia mesmo — quem monta o payload que
     decida se isso vira aviso bloqueante.
     """
-    if numeros_sequencia is None:
+    if selecao is None:
         return list(itens)
-    return [item for item in itens if item.get("NUMSEQUENCIA") in numeros_sequencia]
+    return [
+        item for item in itens
+        if (item.get("IDPLANILHADOCORI"), item.get("NUMSEQUENCIA")) in selecao
+    ]
 
 
 # --- Fila de envio ---------------------------------------------------------
@@ -2235,7 +2242,11 @@ def preparar_reenvio_pedido_carga(
 
     itens_todos = client.get_itens_carga(id_empresa, id_planilha)
     itens_do_pedido = [i for i in itens_todos if i.get("IDPLANILHADOCORI") == id_pedido_origem]
-    itens = filtrar_itens_selecionados(itens_do_pedido, itens_selecionados)
+    itens = (
+        itens_do_pedido
+        if itens_selecionados is None
+        else [i for i in itens_do_pedido if i.get("NUMSEQUENCIA") in itens_selecionados]
+    )
 
     ids_clifor = {item.get("IDCLIFORENTREGA") or item.get("IDCLIFOR") for item in itens}
     ids_clifor.discard(None)

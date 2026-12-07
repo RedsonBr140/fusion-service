@@ -213,7 +213,7 @@ export function BuscaCargasSection({
   const [motoristaEscolhido, setMotoristaEscolhido] = useState<MotoristaFusion | null>(null);
   const [veiculoEscolhido, setVeiculoEscolhido] = useState<VeiculoFusion | null>(null);
   const [dtSaidaEscolhida, setDtSaidaEscolhida] = useState(amanhaAs(7));
-  const [itensSelecionados, setItensSelecionados] = useState<Set<number> | null>(null);
+  const [itensSelecionados, setItensSelecionados] = useState<Set<string> | null>(null);
   const [confirmarReenvio, setConfirmarReenvio] = useState(false);
   const [confirmarCancelamento, setConfirmarCancelamento] = useState(false);
   // Snapshot do que foi enviado com sucesso (só carga — pré-carga não abre
@@ -352,16 +352,16 @@ export function BuscaCargasSection({
     );
   }
 
-  function alternarPedido(numerosDoPedido: number[], todos: ItemComPedido[]) {
+  function alternarPedido(chavesDoPedido: string[], todos: ItemComPedido[]) {
     // Um pedido vai pro Fusion inteiro ou não vai (D10 da spec — o
     // saveEntregaServico leva todo o itens[] do pedido de uma vez): a
     // seleção alterna o pedido como unidade, nunca uma linha isolada dele.
-    const efetivos = itensSelecionados ?? new Set(todos.map((i) => i.NUMSEQUENCIA));
+    const efetivos = itensSelecionados ?? new Set(todos.map(chaveItem));
     const novo = new Set(efetivos);
-    const pedidoCompleto = numerosDoPedido.every((n) => novo.has(n));
-    for (const numero of numerosDoPedido) {
-      if (pedidoCompleto) novo.delete(numero);
-      else novo.add(numero);
+    const pedidoCompleto = chavesDoPedido.every((c) => novo.has(c));
+    for (const chave of chavesDoPedido) {
+      if (pedidoCompleto) novo.delete(chave);
+      else novo.add(chave);
     }
     setItensSelecionados(novo);
   }
@@ -718,7 +718,7 @@ export function BuscaCargasSection({
                 tipo="carga"
                 itens={previewCarga.data.itens}
                 selecionados={itensSelecionados}
-                onAlternarPedido={(numeros) => alternarPedido(numeros, previewCarga.data.itens)}
+                onAlternarPedido={(chaves) => alternarPedido(chaves, previewCarga.data.itens)}
                 onReenviarPedido={reenviarPedidoDaCarga}
                 reenviandoPedidoId={
                   reenviarPedidoSolto.isPending ? reenviarPedidoSolto.variables?.idPedidoOrigem : undefined
@@ -925,7 +925,7 @@ export function BuscaCargasSection({
                 tipo="pre-carga"
                 itens={previewPreCarga.data.itens}
                 selecionados={itensSelecionados}
-                onAlternarPedido={(numeros) => alternarPedido(numeros, previewPreCarga.data.itens)}
+                onAlternarPedido={(chaves) => alternarPedido(chaves, previewPreCarga.data.itens)}
               />
 
               {previewPreCarga.data.item_fila?.status === "ENVIADA" && !confirmarReenvio && (
@@ -1039,7 +1039,7 @@ interface PedidoAgrupado {
   /** CLIENTE_FORNECEDOR.NOME de quem é este pedido — mesmo em toda linha
    * do pedido, pega da primeira. */
   nomeCliente: string | null;
-  numeros: number[];
+  chaves: string[];
   valorTotal: number;
   pesoTotal: number;
   itens: ItemComPedido[];
@@ -1055,6 +1055,14 @@ interface PedidoAgrupado {
 function pesoEfetivo(item: ItemComPedido): number {
   if (item.PESOBRUTO) return item.PESOBRUTO;
   return (item.PRODUTO_PESOBRUTO ?? 0) * item.QTDPRODUTO;
+}
+
+/** Chave de seleção de um item: `"<IDPLANILHADOCORI>:<NUMSEQUENCIA>"`.
+ * `NUMSEQUENCIA` sozinho reseta por pré-nota — dois pedidos de uma linha
+ * só têm os dois `1`, e desmarcar um desmarcava o outro. Mesmo formato que
+ * `_selecao_de_itens` (backend) espera em `itens`. */
+function chaveItem(item: ItemComPedido): string {
+  return `${item.IDPLANILHADOCORI}:${item.NUMSEQUENCIA}`;
 }
 
 function agruparPorPedido(itens: ItemComPedido[]): PedidoAgrupado[] {
@@ -1088,7 +1096,7 @@ function agruparPorPedido(itens: ItemComPedido[]): PedidoAgrupado[] {
       numeroPedido,
       nf: primeiroComNota ? `${primeiroComNota.NUMNOTA}-${primeiroComNota.SERIENOTA ?? "?"}` : null,
       nomeCliente: linhas[0].NOME_CLIENTE,
-      numeros: linhas.map((l) => l.NUMSEQUENCIA),
+      chaves: linhas.map(chaveItem),
       valorTotal: linhas.reduce((soma, l) => soma + (l.VALTOTLIQUIDO ?? 0), 0),
       pesoTotal: linhas.reduce((soma, l) => soma + pesoEfetivo(l), 0),
       itens: linhas,
@@ -1117,8 +1125,8 @@ export function PedidosParaEnvio({
 }: {
   tipo: "carga" | "pre-carga";
   itens: ItemComPedido[];
-  selecionados: Set<number> | null;
-  onAlternarPedido?: (numerosDoPedido: number[]) => void;
+  selecionados: Set<string> | null;
+  onAlternarPedido?: (chavesDoPedido: string[]) => void;
   somenteLeitura?: boolean;
   /** Cross-docking: reenvia só os itens escolhidos de um pedido já dentro
    * desta carga, como entrega solta separada (nunca mexe no envio
@@ -1174,8 +1182,8 @@ export function PedidosParaEnvio({
   }
 
   const pedidos = agruparPorPedido(itens);
-  const efetivos = selecionados ?? new Set(itens.map((i) => i.NUMSEQUENCIA));
-  const pedidosSelecionados = pedidos.filter((p) => p.numeros.every((n) => efetivos.has(n))).length;
+  const efetivos = selecionados ?? new Set(itens.map(chaveItem));
+  const pedidosSelecionados = pedidos.filter((p) => p.chaves.every((c) => efetivos.has(c))).length;
 
   function alternarExpandido(id: number) {
     const novo = new Set(expandidos);
@@ -1196,7 +1204,7 @@ export function PedidosParaEnvio({
       </div>
       <div className="flex max-h-96 flex-col gap-2 overflow-auto pr-1">
         {pedidos.map((pedido) => {
-          const completo = pedido.numeros.every((n) => efetivos.has(n));
+          const completo = pedido.chaves.every((c) => efetivos.has(c));
           const expandido = expandidos.has(pedido.idPlanilhaDocOri);
           return (
             <div
@@ -1212,7 +1220,7 @@ export function PedidosParaEnvio({
                     type="checkbox"
                     className="size-4 shrink-0 accent-primary"
                     checked={completo}
-                    onChange={() => onAlternarPedido?.(pedido.numeros)}
+                    onChange={() => onAlternarPedido?.(pedido.chaves)}
                   />
                 )}
                 <button
@@ -1242,7 +1250,7 @@ export function PedidosParaEnvio({
                       {pedido.nomeCliente ?? "Cliente não identificado"}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {pedido.numeros.length} {pedido.numeros.length === 1 ? "item" : "itens"} ·{" "}
+                      {pedido.chaves.length} {pedido.chaves.length === 1 ? "item" : "itens"} ·{" "}
                       {pedido.pesoTotal.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} kg
                     </p>
                   </div>
