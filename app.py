@@ -25,7 +25,7 @@ from auth import setup
 from auth.admin_routes import bp as admin_bp
 from auth.decorators import login_required
 from auth.routes import bp as auth_bp
-from cargas_fusion import auto_envio, rastreio
+from cargas_fusion import auto_envio, heartbeat, rastreio
 from cargas_fusion.routes import bp as cargas_fusion_bp
 from config import Config
 from integrations.ciss import CissClient
@@ -128,6 +128,21 @@ def _agendar_rastreio_int_erp(
     scheduler.start()
 
 
+def _agendar_heartbeat_fusion(redis_client, fusion_client) -> None:
+    """A cada `heartbeat.INTERVALO_SEGUNDOS` (5 min), independente dos
+    ciclos — ver `cargas_fusion/heartbeat.py`. Ligado junto do envio
+    automático, como era quando ia no fim de cada ciclo dele: mesmo
+    conjunto de ambientes avisando o Fusion."""
+
+    def _tick() -> None:
+        resultado = heartbeat.executar(redis_client, fusion_client)
+        logger.info("Heartbeat Fusion: %s", resultado)
+
+    scheduler = BackgroundScheduler()
+    scheduler.add_job(_tick, "interval", seconds=heartbeat.INTERVALO_SEGUNDOS)
+    scheduler.start()
+
+
 def _carregar_do_banco() -> tuple[Config, dict[str, str]]:
     """Ambiente só pra infra (`config.CHAVES_INFRA`) + semente única; o
     resto vem da tabela `configuracoes` (ver `configuracoes.py`)."""
@@ -206,6 +221,7 @@ def create_app(config=None) -> Flask:
             app.config["FUSION_CLIENT"],
             app.config["FUSION_PORTAL_CLIENT"],
         )
+        _agendar_heartbeat_fusion(app.config["AUTO_ENVIO_REDIS_CLIENT"], app.config["FUSION_CLIENT"])
 
     # Ativo ≠ automático: com só RASTREIO_INT_ERP_ATIVO, o rastreio existe
     # (botão "Executar ciclo agora") mas nunca roda sozinho.

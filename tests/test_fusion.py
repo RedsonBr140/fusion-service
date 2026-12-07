@@ -325,3 +325,22 @@ def test_cancela_carga_manda_password_jsondata_e_limpa_entregas_sem_logar_senha(
     assert json.loads(json_data) == [{"codigo_erp": "1_22281084", "dt_cancel": "2026-12-02 13:30:00"}]
     assert "cancelar_pedidos" not in corpo
     assert "senha-fusion" not in caplog.text
+
+
+@responses.activate
+def test_avisar_vivo_manda_so_credencial_sem_data():
+    """O Fusion grava a hora em que recebe o aviso — não vai data nenhuma."""
+    responses.post("https://fusion.test/php/webservice/set_dt_ult_int_erp.php", body="OK")
+
+    _client().avisar_vivo()
+
+    corpo = responses.calls[0].request.body
+    assert corpo == "senha_ws=senha-fusion&empresa_id=1"
+
+
+@responses.activate
+def test_avisar_vivo_status_diferente_de_200_levanta():
+    responses.post("https://fusion.test/php/webservice/set_dt_ult_int_erp.php", status=500)
+
+    with pytest.raises(FusionUnavailable):
+        _client().avisar_vivo()

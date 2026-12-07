@@ -447,17 +447,6 @@ def executar_ciclo(
         duracao_ms = int((time.monotonic() - inicio) * 1000)
         _registrar_execucao(conn, duracao_ms=duracao_ms, candidatas=candidatas, enviadas=enviadas, falhas=falhas)
 
-        if fusion is not None:
-            # Checkpoint do ciclo: avisa o Fusion que a integração está
-            # viva e acabou de terminar — `agora` já é hora local de
-            # Brasília (mesma convenção de `corte`/`auto_envio_pre_carga_corte`
-            # neste módulo, não UTC). Nunca propaga falha: um heartbeat
-            # perdido não é motivo pra marcar o ciclo inteiro como falho.
-            try:
-                fusion.avisar_vivo(agora)
-            except Exception:
-                logger.warning("Falha ao avisar heartbeat (set_dt_ult_int_erp) ao Fusion", exc_info=True)
-
         if candidatas or enviadas or falhas:
             discord.atividade(
                 "🔁 Ciclo de envio automático de pré-carga",

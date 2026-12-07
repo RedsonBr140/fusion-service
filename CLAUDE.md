@@ -994,6 +994,17 @@ SQL e voltam com U+FFFD (base não Unicode) — `corrigir_literais`.
 Personalização via gerador de relatórios (`ll_idrelatoriomovimentoentrega`)
 não é seguida: as capturas mostram o padrão.
 
+## Heartbeat ao Fusion: `set_dt_ult_int_erp.php` a cada 5 minutos
+
+`FusionClient.avisar_vivo` → endpoint legado (não SOAP)
+`{host}/php/webservice/set_dt_ult_int_erp.php`, só `senha_ws` +
+`empresa_id`. **O servidor do Fusion grava a hora em que recebe o aviso**
+(decisão do negócio, 2026-12-07) — não vai data. Roda sozinho a cada 5
+minutos (`cargas_fusion/heartbeat.py`), não mais no fim do ciclo de envio
+automático (pausado ou travado, o ciclo deixava de avisar). Ligado junto do
+envio automático, os mesmos ambientes de antes. Chave `SET NX EX` no Redis:
+um aviso por intervalo entre os workers. Falha só vira `warning` no log.
+
 ## Discord: dois canais — erros e atividade
 
 Decisão do negócio (2026-11-26): o webhook que já existia

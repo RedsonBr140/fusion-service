@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -452,38 +451,26 @@ class FusionClient:
             partes["carga"] = str(carga)
         return _chamar(self._config.api_url, "setIntErp", partes)
 
-    def avisar_vivo(self, ultimo_ciclo: datetime) -> None:
+    def avisar_vivo(self) -> None:
         """Heartbeat do webservice legado (não o SOAP do WSDL) —
         `set_dt_ult_int_erp.php`, equivalente ao `Checkpoint` do
         integrador Delphi original: avisa o Fusion que esta integração
-        está viva e acabou de terminar um ciclo. `ultimo_ciclo` precisa
-        já vir em hora local de Brasília (GMT-3) — mesmo fuso que o
-        integrador legado grava, não UTC.
-
-        O nome exato do parâmetro de data não está confirmado (binário
-        decompilado não resolveu o format string) — manda sob os dois
-        nomes mais plausíveis (`data`, `dt_ult_sinc`); um parâmetro
-        desconhecido não quebra a chamada, mesma tolerância já observada
-        no SOAP (ex.: `obs`/`observacao` em `saveEntregaServico`).
+        está viva. A hora gravada é a do **servidor do Fusion** ao receber
+        o aviso (confirmado com o negócio, 2026-12-07) — por isso não vai
+        data nenhuma. Agendado a cada 5 minutos, independente dos ciclos
+        (`cargas_fusion/heartbeat.py`).
 
         Usa `empresa_id` (id interno do Fusion), nunca o CNPJ — campo
         diferente de `login`/`senha` do SOAP, mas mesma credencial de
         webservice (`senha_ws`).
         """
-        timestamp = ultimo_ciclo.strftime("%Y-%m-%d %H:%M:%S")
         dados = {
             "senha_ws": self._config.senha,
             "empresa_id": self._config.empresa_id,
-            "data": timestamp,
-            "dt_ult_sinc": timestamp,
         }
         url = _heartbeat_url(self._config.api_url)
 
-        logger.info(
-            "Fusion heartbeat set_dt_ult_int_erp empresa_id=%s data=%s",
-            self._config.empresa_id,
-            timestamp,
-        )
+        logger.info("Fusion heartbeat set_dt_ult_int_erp empresa_id=%s", self._config.empresa_id)
 
         try:
             resposta = requests.post(url, data=dados, timeout=CALL_TIMEOUT)
