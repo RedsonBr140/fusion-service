@@ -30,7 +30,6 @@ antes da carga que o lote vai formar.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -744,33 +743,9 @@ def enviar_lote(
 # --- Roteirização automática ----------------------------------------------
 
 
-def romaneio_do_save_carga(resultado: object) -> int | None:
-    """`t10_id` do romaneio criado: o sucesso do `saveCarga` é
-    `{"success": "<qtd de erros>,<t10_id>"}` (ver CLAUDE.md, catálogo de
-    formatos)."""
-    if not isinstance(resultado, dict):
-        return None
-    partes = str(resultado.get("success") or "").split(",")
-    if len(partes) != 2:
-        return None
-    try:
-        return int(partes[1])
-    except ValueError:
-        return None
-
-
-def _roteirizacao_ok(resposta: object) -> tuple[bool, str | None]:
-    """Sucesso testado em produção: o payload `T10_ROMANEIO_ROTEIRIZADO` com
-    `t10_sn_planejada = "S"` (lista com um elemento). A doc promete o texto
-    `"OK - Romaneio em resequenciamento"` — aceito também."""
-    itens = resposta if isinstance(resposta, list) else [resposta]
-    for item in itens:
-        if isinstance(item, dict) and str(item.get("t10_sn_planejada") or "").upper() == "S":
-            return True, None
-    if isinstance(resposta, str) and resposta.strip().upper().startswith("OK"):
-        return True, None
-    texto = resposta if isinstance(resposta, str) else json.dumps(resposta, ensure_ascii=False, default=str)
-    return False, (texto or "Resposta vazia do Fusion.")[:500]
+# O núcleo (romaneio do saveCarga, atualizaSeqRomaneio, sucesso) vive em
+# `service` — todo saveCarga roteiriza, não só o do lote.
+romaneio_do_save_carga = service.romaneio_do_save_carga
 
 
 def roteirizar_lote(conn: sqlite3.Connection, fusion_client, lote_id: int) -> dict:
@@ -795,17 +770,9 @@ def roteirizar_lote(conn: sqlite3.Connection, fusion_client, lote_id: int) -> di
 
     if lote["status"] != "ENVIADO":
         return {"status": "nao_enviado"}
-    if not romaneio_id:
-        return erro("Romaneio do Fusion desconhecido (saveCarga não devolveu o id) — roteirize na tela 3.1.")
-    if fusion_client is None:
-        return erro("Fusion não configurado.")
-    try:
-        resposta = fusion_client.atualiza_seq_romaneio(romaneio_id)
-    except FusionUnavailable:
-        return erro("Fusion indisponível.")
-    ok, motivo = _roteirizacao_ok(resposta)
-    if not ok:
-        return erro(motivo or "Fusion recusou a roteirização.")
+    saida = service.roteirizar_romaneio(fusion_client, romaneio_id)
+    if saida["status"] != "roteirizado":
+        return erro(saida["motivo"])
     with conn:
         conn.execute(
             "UPDATE entrega_deposito_lote SET roteirizado_em = CURRENT_TIMESTAMP, roteirizacao_erro = NULL, "

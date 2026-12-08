@@ -49,6 +49,7 @@ import type {
   ItemPreCargaFusion,
   MotoristaFusion,
   PreCargaResumo,
+  RoteirizacaoEnvio,
   VeiculoFusion,
 } from "@/types";
 
@@ -225,6 +226,7 @@ export function BuscaCargasSection({
     payload: Record<string, unknown>;
     motorista: MotoristaFusion | null;
     veiculo: VeiculoFusion | null;
+    roteirizacao?: RoteirizacaoEnvio;
   } | null>(null);
 
   const busca = useBuscarCargas();
@@ -396,6 +398,7 @@ export function BuscaCargasSection({
               payload,
               motorista,
               veiculo,
+              roteirizacao: resultado.roteirizacao,
             });
           }
         },
@@ -999,9 +1002,19 @@ export function BuscaCargasSection({
               <PackageCheck className="size-5 text-primary" /> Carga enviada ao Fusion
             </DialogTitle>
             <DialogDescription>
-              Abra o Fusion e clique em <strong>Roteirizar</strong> na tela{" "}
-              <strong>3.1 "Gestão das Cargas"</strong> — o envio por aqui só cria a carga lá, não
-              roteiriza sozinho.
+              {cargaEnviada?.roteirizacao?.status === "roteirizado" ? (
+                <>
+                  Carga criada e roteirizada no Fusion (romaneio {cargaEnviada.roteirizacao.romaneio_id}) — já
+                  aparece no app do motorista.
+                </>
+              ) : (
+                <>
+                  Carga criada no Fusion, mas <strong>não roteirizada</strong>
+                  {cargaEnviada?.roteirizacao?.motivo ? ` (${cargaEnviada.roteirizacao.motivo})` : ""} — não aparece
+                  no app do motorista. Abra o Fusion e clique em <strong>Roteirizar</strong> na tela{" "}
+                  <strong>3.1 "Gestão das Cargas"</strong>.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
 
@@ -1437,12 +1450,26 @@ function CampoResumo({ label, valor }: { label: string; valor: string }) {
   );
 }
 
-function ResultadoEnvio({ resultado }: { resultado: { status: string; motivo?: string } }) {
+function ResultadoEnvio({
+  resultado,
+}: {
+  resultado: { status: string; motivo?: string; roteirizacao?: RoteirizacaoEnvio };
+}) {
   if (resultado.status === "enviada") {
+    const rot = resultado.roteirizacao;
     return (
-      <p className="flex items-center gap-2 rounded-md bg-green-500/10 px-3 py-2.5 text-sm text-foreground">
-        <PackageCheck className="size-4" /> Enviada com sucesso ao Fusion.
-      </p>
+      <>
+        <p className="flex items-center gap-2 rounded-md bg-green-500/10 px-3 py-2.5 text-sm text-foreground">
+          <PackageCheck className="size-4" /> Enviada com sucesso ao Fusion
+          {rot?.status === "roteirizado" ? ` e roteirizada (romaneio ${rot.romaneio_id}).` : "."}
+        </p>
+        {rot && rot.status !== "roteirizado" && (
+          <p className="rounded-md bg-destructive/10 px-3 py-2.5 text-sm text-destructive-text">
+            NÃO roteirizada — não aparece no app do motorista: {rot.motivo ?? rot.status}. Roteirize na tela 3.1 do
+            Fusion.
+          </p>
+        )}
+      </>
     );
   }
   if (resultado.status === "ja_enviada") {

@@ -761,6 +761,17 @@ class FusionSaveCargaFalso:
         self.enviado_clientes = clientes
         return self._resultado_clientes
 
+    # None = resposta real de sucesso; senão, o que devolver/levantar.
+    roteirizar = None
+
+    def atualiza_seq_romaneio(self, id_romaneio):
+        self.__dict__.setdefault("roteirizados", []).append(id_romaneio)
+        if isinstance(self.roteirizar, Exception):
+            raise self.roteirizar
+        if self.roteirizar is not None:
+            return self.roteirizar
+        return [{"TIPO_INT": "T10_ROMANEIO_ROTEIRIZADO", "t10_id": str(id_romaneio), "t10_sn_planejada": "S"}]
+
 
 def test_processar_envio_com_aviso_nao_chama_o_fusion(conn):
     fusion = FusionSaveCargaFalso()
@@ -1527,3 +1538,46 @@ def test_reenviar_carga_cancelada_zera_cancelada_em(conn):
     item = service._marcar_enviada_na_fila(conn, 1, 22281084)
     assert item["status"] == "ENVIADA"
     assert item["cancelada_em"] is None
+
+
+# --- Roteirização depois de todo saveCarga (não só o lote) -----------------
+
+
+def _envio_carga(conn, fusion):
+    return service.processar_envio(
+        conn, fusion, 3, 22099141,
+        {"entrega": [{"pedido_erp": "x"}], "cargas": [{"codigo_erp": "3_22099141"}]}, [], [], [],
+    )
+
+
+def _envio_pre_carga(conn, fusion):
+    return service.processar_envio_pre_carga(
+        conn, fusion, 2, 796109, "PC_2_796109", None, None, None, None,
+        {"entrega": [{"pedido_erp": "x"}], "cargas": [{"codigo_erp": "PC_2_796109"}]}, [], [], [],
+    )
+
+
+@pytest.mark.parametrize("enviar", [_envio_carga, _envio_pre_carga])
+def test_envio_roteiriza_o_romaneio_do_save_carga(conn, enviar):
+    fusion = FusionSaveCargaFalso(resultado={"success": "0,843151", "errors": []})
+    saida = enviar(conn, fusion)
+    assert saida["status"] == "enviada"
+    assert saida["roteirizacao"] == {"status": "roteirizado", "romaneio_id": 843151}
+    assert fusion.roteirizados == [843151]
+
+
+@pytest.mark.parametrize("enviar", [_envio_carga, _envio_pre_carga])
+def test_recusa_da_roteirizacao_nao_desfaz_o_envio(conn, enviar):
+    fusion = FusionSaveCargaFalso(resultado={"success": "0,843151", "errors": []})
+    fusion.roteirizar = FusionUnavailable()
+    saida = enviar(conn, fusion)
+    assert saida["status"] == "enviada"
+    assert saida["roteirizacao"]["status"] == "erro" and saida["roteirizacao"]["motivo"] == "Fusion indisponível."
+
+
+@pytest.mark.parametrize("enviar", [_envio_carga, _envio_pre_carga])
+def test_sem_romaneio_no_save_carga_nao_chama_roteirizacao(conn, enviar):
+    fusion = FusionSaveCargaFalso(resultado={"success": "8814621", "errors": []})
+    saida = enviar(conn, fusion)
+    assert saida["status"] == "enviada" and saida["roteirizacao"]["status"] == "erro"
+    assert "tela 3.1" in saida["roteirizacao"]["motivo"] and not getattr(fusion, "roteirizados", [])

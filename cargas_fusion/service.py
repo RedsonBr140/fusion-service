@@ -1610,7 +1610,73 @@ def processar_envio(
         return {"status": "pendente", "motivo": motivo, "avisos": [], "resultado": resultado, "fila": fila}
 
     fila = _marcar_enviada_na_fila(conn, id_empresa, id_planilha)
-    return {"status": "enviada", "resultado": resultado, "fila": fila}
+    roteirizacao = roteirizar_apos_save_carga(fusion_client, resultado, f"carga {id_empresa}_{id_planilha}")
+    return {"status": "enviada", "resultado": resultado, "fila": fila, "roteirizacao": roteirizacao}
+
+
+# --- Roteirização automática depois de todo saveCarga ----------------------
+# Só carga roteirizada aparece no app do motorista (decisão do usuário,
+# 2026-12-04 pro lote da Entrega Depósito; 2026-12-08 estendida a todo
+# `saveCarga`, venha de onde vier). Falha aqui nunca desfaz nem refalha o
+# envio: a carga já está no Fusion — quem chama só reporta.
+
+
+def romaneio_do_save_carga(resultado: object) -> int | None:
+    """`t10_id` do romaneio criado: o sucesso do `saveCarga` é
+    `{"success": "<qtd de erros>,<t10_id>"}` (ver CLAUDE.md, catálogo de
+    formatos)."""
+    if not isinstance(resultado, dict):
+        return None
+    partes = str(resultado.get("success") or "").split(",")
+    if len(partes) != 2:
+        return None
+    try:
+        return int(partes[1])
+    except ValueError:
+        return None
+
+
+def roteirizacao_ok(resposta: object) -> tuple[bool, str | None]:
+    """Sucesso testado em produção: o payload `T10_ROMANEIO_ROTEIRIZADO` com
+    `t10_sn_planejada = "S"` (lista com um elemento). A doc promete o texto
+    `"OK - Romaneio em resequenciamento"` — aceito também."""
+    itens = resposta if isinstance(resposta, list) else [resposta]
+    for item in itens:
+        if isinstance(item, dict) and str(item.get("t10_sn_planejada") or "").upper() == "S":
+            return True, None
+    if isinstance(resposta, str) and resposta.strip().upper().startswith("OK"):
+        return True, None
+    texto = resposta if isinstance(resposta, str) else json.dumps(resposta, ensure_ascii=False, default=str)
+    return False, (texto or "Resposta vazia do Fusion.")[:500]
+
+
+def roteirizar_romaneio(fusion_client, romaneio_id: int | None) -> dict:
+    """`atualizaSeqRomaneio` do romaneio — `{"status": "roteirizado"|"erro",
+    "motivo"?, "romaneio_id"}`. Nunca levanta por causa do Fusion."""
+
+    def erro(motivo: str) -> dict:
+        return {"status": "erro", "motivo": motivo, "romaneio_id": romaneio_id}
+
+    if not romaneio_id:
+        return erro("Romaneio do Fusion desconhecido (saveCarga não devolveu o id) — roteirize na tela 3.1.")
+    if fusion_client is None:
+        return erro("Fusion não configurado.")
+    try:
+        resposta = fusion_client.atualiza_seq_romaneio(romaneio_id)
+    except FusionUnavailable:
+        return erro("Fusion indisponível.")
+    ok, motivo = roteirizacao_ok(resposta)
+    if not ok:
+        return erro(motivo or "Fusion recusou a roteirização.")
+    return {"status": "roteirizado", "romaneio_id": romaneio_id}
+
+
+def roteirizar_apos_save_carga(fusion_client, resultado_save_carga: object, rotulo: str) -> dict:
+    """Roteiriza o romaneio que um `saveCarga` bem-sucedido acabou de criar."""
+    saida = roteirizar_romaneio(fusion_client, romaneio_do_save_carga(resultado_save_carga))
+    if saida["status"] != "roteirizado":
+        logger.warning("%s enviada mas não roteirizada: %s", rotulo, saida.get("motivo"))
+    return saida
 
 
 # --- Fila de envio de pré-carga --------------------------------------------
@@ -2018,7 +2084,8 @@ def processar_envio_pre_carga(
         conn, id_empresa, id_precarga, codigo_erp, motorista_codigo_erp, motorista_nome,
         veiculo_codigo_erp, veiculo_descricao,
     )
-    return {"status": "enviada", "resultado": resultado, "fila": fila}
+    roteirizacao = roteirizar_apos_save_carga(fusion_client, resultado, f"pré-carga {codigo_erp}")
+    return {"status": "enviada", "resultado": resultado, "fila": fila, "roteirizacao": roteirizacao}
 
 
 def processar_envio_pre_carga_solta(

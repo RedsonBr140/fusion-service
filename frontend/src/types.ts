@@ -165,6 +165,14 @@ export interface ResultadoEnvioCargaFusion {
   motivo?: string;
   avisos?: string[];
   fila?: ItemFilaFusion;
+  /** Roteirização automática (atualizaSeqRomaneio) logo depois do saveCarga. */
+  roteirizacao?: RoteirizacaoEnvio;
+}
+
+export interface RoteirizacaoEnvio {
+  status: "roteirizado" | "erro";
+  motivo?: string;
+  romaneio_id?: number | null;
 }
 
 export interface ItemFilaFusion {
